@@ -9,7 +9,10 @@ import (
 	"github.com/BonfireTrunk/lorvik/internal/query"
 )
 
-// CreateComment leaves a comment on a card.
+// CreateComment leaves a comment on a card. The comment's id is made while the
+// card is locked, and a reader's seen mark is made under the same lock
+// (markSeen), so a mark never carries an id above that of a comment that
+// becomes visible after it.
 func (s *Service) CreateComment(ctx context.Context, slug string, number int64, body, key string) (apitypes.Comment, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -17,7 +20,7 @@ func (s *Service) CreateComment(ctx context.Context, slug string, number int64, 
 	}
 	var out domain.Comment
 	err = s.store.WithTx(ctx, func(tx Store) error {
-		proj, a, c, lerr := s.loadCard(ctx, tx, p, slug, number)
+		proj, a, c, lerr := s.loadCardAlone(ctx, tx, p, slug, number)
 		if lerr != nil {
 			return lerr
 		}

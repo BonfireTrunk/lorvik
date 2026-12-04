@@ -82,34 +82,40 @@ func (s *Service) UpdateMe(ctx context.Context, in apitypes.UpdateUser) (apitype
 	if err := p.requireWritable(); err != nil {
 		return apitypes.User{}, err
 	}
-	u, err := s.store.GetUser(ctx, p.Actor.ID)
-	if err != nil {
-		return apitypes.User{}, fmt.Errorf("load user: %w", err)
-	}
-	if in.Name != nil {
-		u.Name = strings.TrimSpace(*in.Name)
-	}
-	if in.Email != nil {
-		u.Email = strings.TrimSpace(*in.Email)
-	}
-	if in.Locale != nil {
-		u.Locale = *in.Locale
-	}
-	if in.Timezone != nil {
-		u.Timezone = *in.Timezone
-	}
-	was := u.AgentJoin
-	if in.AgentJoin != nil {
-		if u.AgentJoin, err = domain.ParseAgentJoin(*in.AgentJoin); err != nil {
-			return apitypes.User{}, err
-		}
-	}
-	u.UpdatedAt = s.now()
-	if err := u.Validate(); err != nil {
-		return apitypes.User{}, err
-	}
+	// The user is loaded and locked in each attempt, and only the requested
+	// fields change, so a retry never writes back what another request changed.
 	var updated domain.User
 	err = s.store.WithTx(ctx, func(tx Store) error {
+		u, err := tx.LockUser(ctx, p.Actor.ID)
+		if err != nil {
+			return fmt.Errorf("load user: %w", err)
+		}
+		if !u.Status.Alive() {
+			// The account was deleted while this request waited for it.
+			return fmt.Errorf("load user: %w", domain.ErrNotFound)
+		}
+		if in.Name != nil {
+			u.Name = strings.TrimSpace(*in.Name)
+		}
+		if in.Email != nil {
+			u.Email = strings.TrimSpace(*in.Email)
+		}
+		if in.Locale != nil {
+			u.Locale = *in.Locale
+		}
+		if in.Timezone != nil {
+			u.Timezone = *in.Timezone
+		}
+		was := u.AgentJoin
+		if in.AgentJoin != nil {
+			if u.AgentJoin, err = domain.ParseAgentJoin(*in.AgentJoin); err != nil {
+				return err
+			}
+		}
+		u.UpdatedAt = s.now()
+		if err := u.Validate(); err != nil {
+			return err
+		}
 		if updated, err = tx.UpdateUser(ctx, u); err != nil {
 			return fmt.Errorf("update user: %w", err)
 		}

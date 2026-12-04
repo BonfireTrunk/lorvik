@@ -380,7 +380,7 @@ func TestRelayedQuestionsAreListedButNotCountedAsOpen(t *testing.T) {
 	if err != nil || counts.OpenQuestions != 1 {
 		t.Errorf("open questions = %d, %v; want only the open one, a relayed answer does not wait for a human", counts.OpenQuestions, err)
 	}
-	if n, err := e.st.CountOpenQuestionsBy(t.Context(), e.project.ID, e.agent); err != nil || n != 1 {
+	if n, err := e.st.CountOpenQuestionsBy(t.Context(), []domain.ID{e.project.ID}, e.agent); err != nil || n != 1 {
 		t.Errorf("agent's own count = %d, %v; want 1: only the open question, a relayed one is closed for its asker", n, err)
 	}
 }
@@ -726,7 +726,27 @@ func TestCountOpenQuestionsByCountsOnlyTheActorsOpenQuestions(t *testing.T) {
 	question(e.agent, domain.StatusDone)
 	question(e.user, domain.StatusReady)
 	e.card(t, func(c *domain.Card) { c.CreatedBy = e.agent })
-	if n, err := e.st.CountOpenQuestionsBy(ctx, e.project.ID, e.agent); err != nil || n != 2 {
+	if n, err := e.st.CountOpenQuestionsBy(ctx, []domain.ID{e.project.ID}, e.agent); err != nil || n != 2 {
 		t.Errorf("agent's open questions = %d, %v; want 2", n, err)
+	}
+}
+
+func TestCountOpenQuestionsSumsTheGivenProjectsOnly(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	other := e.newProject(t, "other")
+	third := e.newProject(t, "third")
+	question := func(project domain.ID) {
+		e.card(t, func(c *domain.Card) { c.Kind = domain.KindQuestion; c.ProjectID = project })
+	}
+	question(e.project.ID)
+	question(other.ID)
+	question(other.ID)
+	question(third.ID)
+	if n, err := e.st.CountOpenQuestions(ctx, []domain.ID{e.project.ID, other.ID}); err != nil || n != 3 {
+		t.Errorf("open questions of two projects = %d, %v; want 3 and not the third project's", n, err)
+	}
+	if n, err := e.st.CountOpenQuestions(ctx, nil); err != nil || n != 0 {
+		t.Errorf("open questions of no project = %d, %v; want 0", n, err)
 	}
 }

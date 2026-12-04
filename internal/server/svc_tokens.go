@@ -183,6 +183,7 @@ func (s *Service) RevokeToken(ctx context.Context, id domain.ID) error {
 func (s *Service) rotateToken(ctx context.Context, tok domain.Token, now time.Time) (string, error) {
 	var secret string
 	err := s.store.WithTx(ctx, func(tx Store) error {
+		secret = ""
 		cur, err := tx.LockToken(ctx, tok.ID)
 		if err != nil {
 			return err

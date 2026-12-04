@@ -25,6 +25,12 @@ import (
 // paging with capped remaining counts, and ErrNotFound for misses.
 type fakeStore struct {
 	mu sync.Mutex
+	// lockLog is the card ids LockCard was asked for, in order.
+	lockLog []domain.ID
+	// beforeLock, when set, runs as LockCard starts, with mu held.
+	beforeLock func(domain.ID)
+	// countCardsCalls is how often CountCards ran.
+	countCardsCalls int
 
 	orgs       map[domain.ID]*domain.Org
 	users      map[domain.ID]*domain.User
@@ -868,6 +874,7 @@ func (f *fakeStore) UpdateProject(_ context.Context, p domain.Project) (domain.P
 func (f *fakeStore) CountCards(_ context.Context, projectID domain.ID) (query.CardCounts, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.countCardsCalls++
 	out := query.CardCounts{ByStatus: map[domain.Status]int{}}
 	for _, c := range f.cards {
 		if c.ProjectID != projectID {
@@ -881,12 +888,28 @@ func (f *fakeStore) CountCards(_ context.Context, projectID domain.ID) (query.Ca
 	return out, nil
 }
 
-func (f *fakeStore) CountOpenQuestionsBy(_ context.Context, projectID domain.ID, actor domain.ActorRef) (int, error) {
+func (f *fakeStore) LockProject(ctx context.Context, id domain.ID) (domain.Project, error) {
+	return f.GetProject(ctx, id)
+}
+
+func (f *fakeStore) CountOpenQuestions(_ context.Context, projectIDs []domain.ID) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n := 0
 	for _, c := range f.cards {
-		if c.ProjectID == projectID && c.Kind == domain.KindQuestion && c.Status.Open() && c.CreatedBy == actor {
+		if slices.Contains(projectIDs, c.ProjectID) && c.Kind == domain.KindQuestion && c.Status.Open() {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeStore) CountOpenQuestionsBy(_ context.Context, projectIDs []domain.ID, actor domain.ActorRef) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.cards {
+		if slices.Contains(projectIDs, c.ProjectID) && c.Kind == domain.KindQuestion && c.Status.Open() && c.CreatedBy == actor {
 			n++
 		}
 	}
@@ -913,6 +936,18 @@ func (f *fakeStore) GetCard(_ context.Context, id domain.ID) (domain.Card, error
 		return *c, nil
 	}
 	return domain.Card{}, notFound("card")
+}
+
+// LockCard reads the card and records the lock, so a test can check the order
+// in which a request takes them.
+func (f *fakeStore) LockCard(ctx context.Context, id domain.ID) (domain.Card, error) {
+	f.mu.Lock()
+	f.lockLog = append(f.lockLog, id)
+	if f.beforeLock != nil {
+		f.beforeLock(id)
+	}
+	f.mu.Unlock()
+	return f.GetCard(ctx, id)
 }
 
 func (f *fakeStore) GetCards(_ context.Context, ids []domain.ID) ([]domain.Card, error) {
@@ -1416,6 +1451,17 @@ func (f *fakeStore) PutClaim(_ context.Context, c domain.Claim) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.claims[c.CardID] = &c
+	return nil
+}
+
+func (f *fakeStore) ExtendClaim(_ context.Context, c domain.Claim) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cur, ok := f.claims[c.CardID]
+	if !ok || cur.Actor != c.Actor || cur.Session != c.Session || !cur.CreatedAt.Equal(c.CreatedAt) {
+		return notFound("claim")
+	}
+	cur.ExpiresAt, cur.Lease = c.ExpiresAt, c.Lease
 	return nil
 }
 

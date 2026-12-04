@@ -104,7 +104,7 @@ func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.Acqu
 		case err != nil:
 			return fmt.Errorf("load lock %q: %w", name, err)
 		case cur.Expired(now):
-			if err := s.emit(ctx, tx, cur.Holder, p.OrgID, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur)); err != nil {
+			if err := s.emitSession(ctx, tx, cur.Holder, domain.UnpromptedSession, p.OrgID, nil, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur)); err != nil {
 				return err
 			}
 			next.ID = cur.ID
@@ -351,6 +351,7 @@ func (s *Service) sweepLocks(ctx context.Context, now time.Time) (int, error) {
 func (s *Service) expireLock(ctx context.Context, l domain.Lock, now time.Time) (bool, error) {
 	done := false
 	err := s.store.WithTx(ctx, func(tx Store) error {
+		done = false
 		cur, err := tx.GetLock(ctx, l.OrgID, l.Name)
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil
@@ -365,7 +366,7 @@ func (s *Service) expireLock(ctx context.Context, l domain.Lock, now time.Time) 
 			return fmt.Errorf("delete lock %q: %w", cur.Name, err)
 		}
 		done = true
-		return s.emit(ctx, tx, cur.Holder, cur.OrgID, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur))
+		return s.emitSession(ctx, tx, cur.Holder, domain.UnpromptedSession, cur.OrgID, nil, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur))
 	})
 	return done, err
 }

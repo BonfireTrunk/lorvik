@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,6 +47,17 @@ func (s *Store) GetCard(ctx context.Context, id domain.ID) (domain.Card, error) 
 	row, err := s.q.GetCard(ctx, int64(id))
 	if err != nil {
 		return domain.Card{}, wrap("get card", err)
+	}
+	return cardFromRow(row), nil
+}
+
+// LockCard takes the card's row lock until the transaction ends and returns
+// the card as committed now, or domain.ErrNotFound. A request that locks a
+// card before it reads it sees every change committed before the lock.
+func (s *Store) LockCard(ctx context.Context, id domain.ID) (domain.Card, error) {
+	row, err := s.q.LockCard(ctx, int64(id))
+	if err != nil {
+		return domain.Card{}, wrap("lock card", err)
 	}
 	return cardFromRow(row), nil
 }
@@ -208,7 +218,7 @@ func (s *Store) ListCards(ctx context.Context, projectID domain.ID, f query.Card
 // relevance when the filter carries a query, else in the keyset's order.
 func (s *Store) listCardRows(ctx context.Context, op string, q *filter, f query.CardFilter, ks keyset[sqlcgen.Card], cursor pgx.NamedArgs) ([]domain.Card, int, error) {
 	cardFilter(q, f)
-	if query := strings.TrimSpace(f.Query); query != "" {
+	if query := query.SearchText(f.Query); query != "" {
 		q.add(cardMatch, "query", query)
 		var after pgx.NamedArgs
 		if f.Cursor != nil {
@@ -491,6 +501,24 @@ func (s *Store) PutClaim(ctx context.Context, c domain.Claim) error {
 		ActorKind: int16(c.Actor.Kind), ActorID: int64(c.Actor.ID), Session: c.Session, ExpiresAt: c.ExpiresAt, CreatedAt: c.CreatedAt,
 		LeaseSeconds: statedLease(c.Lease),
 	}))
+}
+
+// ExtendClaim writes the new end and length of the claim c as the caller
+// observed it, and returns domain.ErrNotFound when the card's claim is no
+// longer that one (released, or taken by another holder or session). It never
+// inserts a row.
+func (s *Store) ExtendClaim(ctx context.Context, c domain.Claim) error {
+	n, err := s.q.ExtendClaim(ctx, sqlcgen.ExtendClaimParams{
+		CardID: int64(c.CardID), ActorKind: int16(c.Actor.Kind), ActorID: int64(c.Actor.ID), Session: c.Session, CreatedAt: c.CreatedAt,
+		ExpiresAt: c.ExpiresAt, LeaseSeconds: statedLease(c.Lease),
+	})
+	if err != nil {
+		return wrap("extend claim", err)
+	}
+	if n == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
 }
 
 // DeleteClaim removes the card's claim; no error when none exists.

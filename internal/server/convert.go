@@ -462,6 +462,8 @@ func (l *lookup) decisionInfo(ctx context.Context, c domain.Card) (*apitypes.Car
 	if err != nil {
 		return nil, fmt.Errorf("list links of #%d: %w", c.Number, err)
 	}
+	var successor *domain.Card
+	var acceptedAt time.Time
 	for _, lk := range links {
 		if lk.Kind != domain.LinkSupersedes {
 			continue
@@ -480,9 +482,21 @@ func (l *lookup) decisionInfo(ctx context.Context, c domain.Card) (*apitypes.Car
 		}
 		accepted := succ.Status == domain.StatusDone ||
 			(c.DropReason == domain.DropSuperseded && succ.Acceptance != nil)
-		if accepted {
-			out.SupersededBy = &succ.Number
+		if !accepted {
+			continue
 		}
+		// Several proposals may name this card; the one accepted first retired
+		// it, and a rival accepted later found it gone.
+		at := succ.UpdatedAt
+		if succ.Acceptance != nil {
+			at = succ.Acceptance.At
+		}
+		if successor == nil || at.Before(acceptedAt) || (at.Equal(acceptedAt) && succ.Number < successor.Number) {
+			successor, acceptedAt = &succ, at
+		}
+	}
+	if successor != nil {
+		out.SupersededBy = &successor.Number
 	}
 	return out, nil
 }

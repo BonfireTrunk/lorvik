@@ -30,10 +30,15 @@ Examples:
 	return cmd
 }
 
-// noteProject is the project value for note routes: "" for an id, which needs
-// no project.
+// noteProject is the project value for note routes: for an id, the project
+// when there is one, and "" when there is none, since an id needs no project.
 func (a *app) noteProject(key string) (string, error) {
 	if isNoteID(key) {
+		// The server tries a number this large as an id first, and as a slug of
+		// this project when no note has that id.
+		if slug, err := a.slug(); err == nil {
+			return slug, nil
+		}
 		return "", nil
 	}
 	return a.slug()

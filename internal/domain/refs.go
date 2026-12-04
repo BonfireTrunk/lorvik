@@ -9,7 +9,9 @@ import (
 //   - Number: a card number ("42"), scoped by Project or the
 //     source's own project.
 //   - ID: a snowflake id of any referenceable entity; globally unique, so
-//     Project is ignored.
+//     Project is ignored. A note reference that is a number this large also
+//     keeps Key and Project: a note slug can be all digits, so a number that
+//     is no note's id is tried as a slug.
 //   - Key: a note slug, scoped by Project or the source's own project.
 //
 // Project is the optional prefix ("web" in [[card:web/42]]); it is empty
@@ -55,7 +57,11 @@ func ParseRefs(body string) []Ref {
 			switch {
 			case n >= idThreshold:
 				r.ID = ID(n)
-				r.Project = ""
+				if typ == RefNote {
+					r.Key = m[3]
+				} else {
+					r.Project = ""
+				}
 			case typ == RefNote:
 				r.Key = m[3] // notes have no numbers; a small number is a slug
 			default:
