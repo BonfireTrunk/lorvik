@@ -16,6 +16,9 @@ export function useHistoryList<T>(fetch: (q: HistoryQuery) => Promise<T[]>, key:
   const older = ref('')
   const loading = ref(false)
   const error = ref<unknown>(null)
+  // Which read `error` came from: the newest page or an older one.
+  const olderFailed = ref(false)
+  let readingOlder = false
 
   async function page(before?: string): Promise<{ rows: T[]; next: string }> {
     const got = await fetch({ before, limit: PAGE + 1 })
@@ -23,13 +26,14 @@ export function useHistoryList<T>(fetch: (q: HistoryQuery) => Promise<T[]>, key:
     return { rows, next: got.length > PAGE ? key(rows[rows.length - 1]!) : '' }
   }
 
-  async function run(fn: () => Promise<void>): Promise<void> {
+  async function run(fn: () => Promise<void>, isOlder: boolean): Promise<void> {
     loading.value = true
     try {
       await fn()
       error.value = null
     } catch (e) {
       error.value = e
+      olderFailed.value = isOlder
     } finally {
       loading.value = false
     }
@@ -45,15 +49,19 @@ export function useHistoryList<T>(fetch: (q: HistoryQuery) => Promise<T[]>, key:
         items.value = rows
         older.value = next
       }
-    })
+    }, false)
   }
 
-  function loadOlder(): Promise<void> {
-    return run(async () => {
+  // One at a time: a second call for the same page would append its rows twice.
+  async function loadOlder(): Promise<void> {
+    if (readingOlder) return
+    readingOlder = true
+    await run(async () => {
       const { rows, next } = await page(older.value)
       items.value = [...items.value, ...rows]
       older.value = next
-    })
+    }, true)
+    readingOlder = false
   }
 
   function reset(): void {
@@ -62,5 +70,5 @@ export function useHistoryList<T>(fetch: (q: HistoryQuery) => Promise<T[]>, key:
     error.value = null
   }
 
-  return { items, loading, error, hasOlder: computed(() => older.value !== ''), refresh, loadOlder, reset }
+  return { items, loading, error, olderFailed, hasOlder: computed(() => older.value !== ''), refresh, loadOlder, reset }
 }

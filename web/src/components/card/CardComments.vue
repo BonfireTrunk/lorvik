@@ -24,18 +24,10 @@ const list = useHistoryList(
   (q) => api.comments(props.slug, props.number, q),
   (c: Comment) => c.id,
 )
-const { items, loading, error: loadError, hasOlder } = list
-// Which read ran last, so its error shows where the reader is: above the list, or at Load more.
-const readOlder = ref(false)
+const { items, loading, error: loadError, olderFailed, hasOlder, loadOlder } = list
 
 function load(): Promise<void> {
-  readOlder.value = false
   return list.refresh()
-}
-
-function loadOlder(): Promise<void> {
-  readOlder.value = true
-  return list.loadOlder()
 }
 
 async function post(): Promise<void> {
@@ -79,7 +71,7 @@ watch(
         <button type="submit" class="btn" :disabled="!canSubmit">Post</button>
       </form>
       <ErrorBanner :error="error" />
-      <ErrorBanner v-if="!readOlder" :error="loadError" :retry="load" />
+      <ErrorBanner v-if="!olderFailed" :error="loadError" :retry="load" />
       <div v-if="items.length" class="list">
         <div v-for="h in items" :key="h.id" class="py-3">
           <p class="mb-1 flex gap-3 text-xs">
@@ -91,7 +83,7 @@ watch(
       </div>
       <LoadMore :has-more="hasOlder" :loading="loading" @load="loadOlder()" />
       <LoadState :loading="false" :empty="!items.length && !error && !loadError" empty-text="No comments yet." />
-      <ErrorBanner v-if="readOlder" :error="loadError" :retry="loadOlder" />
+      <ErrorBanner v-if="olderFailed" :error="loadError" :retry="loadOlder" />
     </div>
   </section>
 </template>
