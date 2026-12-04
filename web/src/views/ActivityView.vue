@@ -54,17 +54,19 @@ async function load(): Promise<boolean> {
 async function loadOlder(): Promise<void> {
   if (!olderCursor.value || loadingOlder.value) return
   const live = reads.now()
+  const from = olderCursor.value
   loadingOlder.value = true
   try {
-    const page = await api.events({ project: project.value, before: olderCursor.value, limit: PAGE })
-    if (!live()) return
+    const page = await api.events({ project: project.value, before: from, limit: PAGE })
+    if (!live() || olderCursor.value !== from) return
     all.value = [...page.items, ...all.value]
     olderCursor.value = page.prev ?? ''
     olderRemaining.value = page.remaining
   } catch (e) {
     if (live()) error.value = e
   } finally {
-    loadingOlder.value = false
+    // Only the read that is still current owns the flag; `start` clears it for a new scope.
+    if (live()) loadingOlder.value = false
   }
 }
 
@@ -111,7 +113,7 @@ onBeforeUnmount(() => {
     <div class="toolbar">
       <ScopeSelect v-model="scope" />
     </div>
-    <ErrorBanner :error="error" :retry="load" />
+    <ErrorBanner :error="error" :retry="start" />
     <LoadState :loading="loading" :empty="!rows.length && !error" empty-text="No events yet." />
     <ul v-if="rows.length" class="list">
       <EventRow v-for="e in rows" :key="e.id" :event="e" :slug="slug" :show-project="scope === 'all'" />

@@ -207,17 +207,28 @@ interface ListRead {
   from?: StatusList
 }
 
+// Reads are ordered by a counter, not the clock, which two reads in one millisecond share: each finished list is
+// stamped with the number of the read that made it, and a finished read never replaces a list a later read made.
+let readCount = 0
+const madeBy = new WeakMap<StatusList, number>()
+
 async function readList(project: string, slot: Slot, status: CardStatus, o: ListRead): Promise<StatusList> {
   // A partial read is shown page by page, but only while it adds cards, so a
   // re-read never shrinks a list in view. It carries no stale clock until the
   // read ends, so no other reader takes it for a finished list.
   const began = Date.now()
-  const show = (l: StatusList, last: boolean): void => {
-    if (!alive(project, slot)) return
+  const order = ++readCount
+  /** Shows the list and returns what the cache holds after it: a finished read older than the list held changes nothing. */
+  const show = (l: StatusList, last: boolean): StatusList => {
+    if (!alive(project, slot)) return l
     const held = slot.data.lists.get(status)
-    // A finished read that began before the one held was finished is older, and may be the shorter of the two.
-    if (last && held && held.at > began) return
-    if (last || !held || l.items.length > held.items.length) slot.data.lists = new Map(slot.data.lists).set(status, last ? l : { ...l, at: 0 })
+    if (last && held && (madeBy.get(held) ?? 0) > order) return held
+    if (last || !held || l.items.length > held.items.length) {
+      const shown = last ? l : { ...l, at: 0 }
+      if (last) madeBy.set(l, order)
+      slot.data.lists = new Map(slot.data.lists).set(status, shown)
+    }
+    return last ? l : (held ?? l)
   }
   const wants = (l: StatusList): boolean => !isComplete(l) && (o.all || l.items.length < o.atLeast)
   let list = o.from
@@ -231,8 +242,7 @@ async function readList(project: string, slot: Slot, status: CardStatus, o: List
     list = { items: [...list.items, ...page.items], next: page.next ?? '', remaining: page.remaining, at: list.at }
     if (wants(list)) show(list, false)
   }
-  show(list, true)
-  return list
+  return show(list, true)
 }
 
 /** The cards read so far for a status; reactive. */

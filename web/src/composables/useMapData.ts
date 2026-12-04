@@ -120,6 +120,8 @@ export function useMapData(slug: () => string, filters: () => MapFilters) {
     const mine = generation
     fetching.value = true
     try {
+      // The counts decide the mode: a failed read of them keeps its error, and is repeated here before cards are read.
+      await cache.readTotal(project)
       await readFor(project)
       if (mine === generation) error.value = null
     } catch (e) {

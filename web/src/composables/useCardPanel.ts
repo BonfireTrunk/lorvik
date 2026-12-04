@@ -1,10 +1,11 @@
 import { computed, type ComputedRef } from 'vue'
 import { useRoute, useRouter, type LocationQuery } from 'vue-router'
+import { BARE_FLAG } from '../lib/panelLinks'
 
 export interface CardPanelState {
   slug: ComputedRef<string>
   number: ComputedRef<number>
-  open: (slug: string, number: number, replace?: boolean) => void
+  open: (slug: string, number: number, replace?: boolean, bare?: boolean) => void
   close: () => void
 }
 
@@ -13,9 +14,9 @@ export interface CardPanelState {
  * whose own project is `pageSlug` (none on Stories and Decisions): `card`,
  * plus `cardProject` unless the card is the page's own.
  */
-export function panelQuery(current: LocationQuery, target: string, n: number, pageSlug?: string): LocationQuery {
-  const { cardProject: _, ...rest } = current
-  const query = { ...rest, card: String(n) }
+export function panelQuery(current: LocationQuery, target: string, n: number, pageSlug?: string, bare = false): LocationQuery {
+  const { cardProject: _, [BARE_FLAG]: __, ...rest } = current
+  const query = { ...rest, card: String(n), ...(bare ? { [BARE_FLAG]: '1' } : {}) }
   return target === pageSlug ? query : { ...query, cardProject: target }
 }
 
@@ -40,14 +41,14 @@ export function useCardPanel(pageSlug?: string | (() => string | undefined)): Ca
     return typeof p === 'string' && p ? p : (page() ?? '')
   })
 
-  function open(target: string, n: number, replace = false): void {
-    const to = { query: panelQuery(route.query, target, n, page()) }
+  function open(target: string, n: number, replace = false, bare = false): void {
+    const to = { query: panelQuery(route.query, target, n, page(), bare) }
     void (replace ? router.replace(to) : router.push(to))
   }
 
   // Replace, not push: closing must not add an entry that Back would reopen.
   function close(): void {
-    const { card: _card, cardProject: _project, ...rest } = route.query
+    const { card: _card, cardProject: _project, [BARE_FLAG]: _bare, ...rest } = route.query
     void router.replace({ query: rest })
   }
 

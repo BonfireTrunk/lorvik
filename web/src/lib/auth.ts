@@ -86,12 +86,21 @@ export function replaceToken(token: string): void {
   writeStored(TOKEN_KEY, token)
 }
 
-export function clearSession(): void {
+/** Set while a tab that woke up is finding out whether the browser holds a newer token; requests wait for it. */
+export const tokenGate: { pending: Promise<void> | null } = { pending: null }
+
+/** Ends this tab's session in memory. The stored token is shared with the other tabs and is left alone. */
+export function endSession(): void {
   auth.token = ''
   auth.me = null
   resetInbox()
   resetWorking()
   clearActors()
   clearCardCache()
+}
+
+/** Signs out: ends this tab's session and forgets the stored token, which signs the other tabs out. */
+export function clearSession(): void {
+  endSession()
   removeStored(TOKEN_KEY)
 }

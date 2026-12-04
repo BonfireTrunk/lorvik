@@ -1,5 +1,5 @@
 import { resolveActors } from './actors'
-import { auth, clearSession } from './auth'
+import { auth, clearSession, tokenGate } from './auth'
 import { ApiError, MAX_PAGE, NEWEST_EVENT, api, apiUrl, authHeaders, readResponseHeaders } from './api'
 import type { LorvikEvent } from './types'
 
@@ -143,6 +143,7 @@ function openStream(
     const q = new URLSearchParams()
     if (project) q.set('project', project)
     if (last) q.set('after', last)
+    if (tokenGate.pending) await tokenGate.pending
     const sent = auth.token
     const res = await fetch(apiUrl(`/api/v1/events/stream?${q.toString()}`), {
       headers: { Accept: 'text/event-stream', ...authHeaders(sent) },

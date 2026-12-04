@@ -19,7 +19,7 @@ function refHref(kind: string, prefix: string | undefined, key: string, project?
   const numeric = /^\d+$/.test(key)
   if (kind === 'card') {
     const slug = prefix ?? project
-    return numeric && slug ? cardHref(router, slug, Number(key)) : undefined
+    return numeric && slug ? cardHref(router, slug, Number(key), prefix === undefined) : undefined
   }
   const scope = prefix ?? project
   return router.resolve({

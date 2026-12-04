@@ -140,8 +140,8 @@ func TestExpiredLockIsTakenOverWithExpiredThenAcquiredEvents(t *testing.T) {
 
 	e.advance(61 * time.Second)
 	got := e.acquire(agent2Secret, "gen", "calm-heron", apitypes.AcquireLock{Purpose: "new work"}).created(t)
-	if got.ID != first.ID || got.Holder.ID != e.agent2.ID.String() || got.Purpose != "new work" || !got.AcquiredAt.Equal(t0.Add(61*time.Second)) {
-		t.Errorf("takeover = %+v, want the row now held by the second agent", got)
+	if got.ID == first.ID || got.Holder.ID != e.agent2.ID.String() || got.Purpose != "new work" || !got.AcquiredAt.Equal(t0.Add(61*time.Second)) {
+		t.Errorf("takeover = %+v, want a new lease held by the second agent", got)
 	}
 	evs := e.lockEvents()
 	if types := lockEventTypes(evs); !slices.Equal(types, []string{"lock.acquired", "lock.expired", "lock.acquired"}) {
@@ -270,6 +270,17 @@ func TestReleaseNamesTheLeaseItMeans(t *testing.T) {
 	}
 	if rec := e.do(reviewerSecret, http.MethodDelete, "/locks/gen?force=true&lock="+second.ID, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("release of the lease named: %d %s, want 204", rec.Code, rec.Body)
+	}
+
+	// A lease that lapsed and was taken over is another lease, though nobody released it.
+	lapsing := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "lapsing", TTLSeconds: 60}).created(t)
+	e.advance(61 * time.Second)
+	taken := e.acquire(agent2Secret, "gen", "calm-heron", apitypes.AcquireLock{Purpose: "taken over"}).created(t)
+	if rec := e.do(reviewerSecret, http.MethodDelete, "/locks/gen?force=true&lock="+lapsing.ID, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("release of the lapsed lease after a takeover: %d %s, want 409", rec.Code, rec.Body)
+	}
+	if l := call[apitypes.LockList](e, userSecret, http.MethodGet, "/locks", nil, http.StatusOK).Items; len(l) != 1 || l[0].ID != taken.ID {
+		t.Fatalf("locks = %+v, want the takeover untouched", l)
 	}
 }
 

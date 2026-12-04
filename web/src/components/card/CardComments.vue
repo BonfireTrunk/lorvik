@@ -34,8 +34,8 @@ async function post(): Promise<void> {
   const sent = text.value
   await run(async () => {
     await api.createComment(props.slug, props.number, sent.trim())
-    // Typing goes on while the comment is posted: only what was sent leaves the box.
-    text.value = text.value.startsWith(sent) ? text.value.slice(sent.length).trimStart() : text.value
+    // Typing goes on while the comment is posted: the box is emptied only if it still holds what was sent.
+    if (text.value === sent) text.value = ''
     await load()
   })
 }

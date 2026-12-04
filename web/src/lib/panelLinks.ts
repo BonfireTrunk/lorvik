@@ -3,10 +3,15 @@ import type { Router } from 'vue-router'
 export interface PanelLink {
   slug: string
   number: number
+  /** The link came from a bare [[card:N]], which the global project answers when the project holds no such card. */
+  bare: boolean
 }
 
-export function cardHref(router: Router, slug: string, number: number): string {
-  return router.resolve({ name: 'card', params: { slug, number } }).href
+/** The query flag a bare card reference carries; it lives only on the address that was followed. */
+export const BARE_FLAG = 'fallback'
+
+export function cardHref(router: Router, slug: string, number: number, bare = false): string {
+  return router.resolve({ name: 'card', params: { slug, number }, query: bare ? { [BARE_FLAG]: '1' } : {} }).href
 }
 
 export function isPlainLinkClick(e: MouseEvent, target = ''): boolean {
@@ -26,6 +31,6 @@ export function panelLinkTarget(e: MouseEvent, router: Router): PanelLink | null
   const r = router.resolve(href)
   const n = Number(r.params.number)
   if (!Number.isInteger(n) || n <= 0) return null
-  if (r.name === 'card' && typeof r.params.slug === 'string') return { slug: r.params.slug, number: n }
+  if (r.name === 'card' && typeof r.params.slug === 'string') return { slug: r.params.slug, number: n, bare: r.query[BARE_FLAG] === '1' }
   return null
 }

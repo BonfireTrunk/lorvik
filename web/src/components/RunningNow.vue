@@ -7,7 +7,7 @@ import { useAction } from '../composables/useAction'
 import { useEventRefresh } from '../composables/useEventRefresh'
 import { actorName, chatLabel } from '../lib/actors'
 import { allPages, api } from '../lib/api'
-import { canHumanIn } from '../lib/roles'
+import { canIn, canOrg, isUser } from '../lib/roles'
 import type { Lock } from '../lib/types'
 
 // Live locks of the org: who holds which shared resource and for how long.
@@ -23,7 +23,8 @@ const { busy, error: actionError, run } = useAction()
 // them, and the sweeper's lock.expired removes a lapsed lock from the list.
 // Between events the tick drops locks whose lease has run out.
 const live = computed(() => locks.value.filter((l) => Date.parse(l.expires_at) > now.value))
-const canRelease = computed(() => canHumanIn(props.slug, 'reviewer'))
+// A lock is org-wide: the reviewer role in the org or in the current project offers Release.
+const canRelease = computed(() => isUser() && (canOrg('reviewer') || canIn(props.slug, 'reviewer')))
 
 async function load(): Promise<void> {
   try {

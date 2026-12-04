@@ -107,8 +107,11 @@ func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.Acqu
 			if err := s.emit(ctx, tx, cur.Holder, p.OrgID, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur)); err != nil {
 				return err
 			}
-			next.ID = cur.ID
-			if err := tx.UpdateLockHolder(ctx, next); err != nil {
+			// A takeover is a new lease with its own id, so a release aimed at the lapsed one cannot reach it.
+			if err := tx.DeleteLock(ctx, cur.ID); err != nil {
+				return fmt.Errorf("take over lock %q: %w", name, err)
+			}
+			if err := tx.InsertLock(ctx, next); err != nil {
 				return fmt.Errorf("take over lock %q: %w", name, err)
 			}
 		case cur.HeldBy(p.Actor, p.Session):

@@ -1,5 +1,5 @@
 import { resolveActors, setActorLoader } from './actors'
-import { auth, clearSession, replaceToken } from './auth'
+import { auth, tokenGate, clearSession, replaceToken } from './auth'
 import { noteUnread, unread } from './inbox'
 import type {
   Actors,
@@ -156,14 +156,11 @@ export function authHeaders(token: string): Record<string, string> {
 /**
  * Reads the headers every response may carry: a rotated token replaces the
  * stored one at once, and the unread count feeds the header badge. `sent` is the
- * session token the request carried, or null when it carried an explicit one: an
- * answer to a session that has since ended or changed must not touch the current one.
+ * session token the request carried, or null when it carried an explicit one (a
+ * sign-in), which belongs to no session yet: an answer to a session that has since
+ * ended or changed must not touch the current one.
  */
 export function readResponseHeaders(res: Response, sent: string | null): void {
-  if (sent === null) {
-    noteUnread(res.headers.get(HEADER_UNREAD))
-    return
-  }
   if (!sent || sent !== auth.token) return
   const next = res.headers.get(HEADER_TOKEN)
   if (next) replaceToken(next)
@@ -171,6 +168,8 @@ export function readResponseHeaders(res: Response, sent: string | null): void {
 }
 
 async function request<T>(method: string, path: string, opts: Options = {}): Promise<T> {
+  // A tab that slept through a token change must not send its old token first.
+  if (opts.token === undefined && tokenGate.pending) await tokenGate.pending
   const token = opts.token ?? auth.token
   const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders(token), ...opts.headers }
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'

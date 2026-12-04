@@ -50,7 +50,7 @@ function onLinkClick(e: MouseEvent): void {
   const t = panelLinkTarget(e, router)
   if (!t) return
   e.preventDefault()
-  if (t.slug !== props.slug || t.number !== props.number) cardPanel.open(t.slug, t.number)
+  if (t.slug !== props.slug || t.number !== props.number) cardPanel.open(t.slug, t.number, false, t.bare)
 }
 </script>
 

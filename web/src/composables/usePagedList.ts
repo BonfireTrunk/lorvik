@@ -1,4 +1,5 @@
 import { computed, onMounted, ref, watch, type Ref, type WatchSource } from 'vue'
+import { newestOnly } from '../lib/newest'
 import type { Page } from '../lib/types'
 
 const PAGE = 50
@@ -22,7 +23,7 @@ export function usePagedList<T extends { id: string }>(fetchPage: (limit: number
   const hasMore = computed(() => next.value !== '' && remaining.value > 0)
 
   // A page answered after a newer load started belongs to a list no longer shown.
-  let latest = 0
+  const reads = newestOnly()
 
   function load(more = false): Promise<void> {
     return read(async () => {
@@ -51,33 +52,34 @@ export function usePagedList<T extends { id: string }>(fetchPage: (limit: number
 
   // A read on its way may still hold the row, so it is dropped.
   function remove(id: string): void {
-    latest++
+    reads.drop()
     loading.value = false
     items.value = items.value.filter((t) => t.id !== id)
   }
 
   function clear(): void {
-    latest++
+    reads.drop()
     loading.value = false
+    error.value = null
     items.value = []
     next.value = ''
     remaining.value = 0
   }
 
   async function read(pages: (live: () => boolean) => Promise<Page<T>>): Promise<void> {
-    const mine = ++latest
+    const live = reads.begin()
     loading.value = true
     try {
-      const got = await pages(() => mine === latest)
-      if (mine !== latest) return
+      const got = await pages(live)
+      if (!live()) return
       items.value = got.items
       next.value = got.next ?? ''
       remaining.value = got.remaining
       error.value = null
     } catch (e) {
-      if (mine === latest) error.value = e
+      if (live()) error.value = e
     } finally {
-      if (mine === latest) loading.value = false
+      if (live()) loading.value = false
     }
   }
 

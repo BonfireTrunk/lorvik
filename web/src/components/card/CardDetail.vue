@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import ActorName from '../ActorName.vue'
 import KindBadge from '../KindBadge.vue'
 import AnswerForm from './AnswerForm.vue'
@@ -26,6 +27,7 @@ import { cardActionState } from '../../composables/useCardActions'
 import { useAction } from '../../composables/useAction'
 import { ApiError, api } from '../../lib/api'
 import { newestOnly } from '../../lib/newest'
+import { BARE_FLAG } from '../../lib/panelLinks'
 import { globalProjectSlug } from '../../lib/projects'
 import { canHumanIn, canIn } from '../../lib/roles'
 import { decisionWord } from '../../lib/cards'
@@ -79,11 +81,14 @@ const stateWord = computed(() =>
 // An answer for a card the view has since left must not replace the one shown: the actions below act on `card`.
 const reads = newestOnly()
 
-// A reference [[card:N]] with no project names the card of the page's project, else the global project's. A number the
-// project does not hold but the global project does is that reference, so the view moves there.
+// A bare [[card:N]] names the card of the text's project, else the global project's. The link says it was bare, and
+// only then does a number the project lacks move the view to the global project; a qualified reference or a typed
+// address stays a 404.
+const route = useRoute()
+
 async function inGlobal(live: () => boolean): Promise<boolean> {
   const global = globalProjectSlug('global')
-  if (props.slug === global) return false
+  if (props.slug === global || route.query[BARE_FLAG] !== '1') return false
   try {
     await api.card(global, num.value)
   } catch {
@@ -177,6 +182,8 @@ function linkLabel(l: CardLink): string {
 }
 
 onMounted(load)
+// A card closed before it was read must not run what a read does: marking its replies seen.
+onBeforeUnmount(() => reads.drop())
 // A key or menu action moved this card from outside the transition bar.
 watch(
   () => cardActionState.changed,
