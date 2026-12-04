@@ -86,9 +86,9 @@ const reads = newestOnly()
 // address stays a 404.
 const route = useRoute()
 
-async function inGlobal(live: () => boolean): Promise<boolean> {
+async function inGlobal(live: () => boolean, bare: boolean): Promise<boolean> {
   const global = globalProjectSlug('global')
-  if (props.slug === global || route.query[BARE_FLAG] !== '1') return false
+  if (props.slug === global || !bare) return false
   try {
     await api.card(global, num.value)
   } catch {
@@ -100,6 +100,7 @@ async function inGlobal(live: () => boolean): Promise<boolean> {
 
 async function load(): Promise<void> {
   const live = reads.begin()
+  const bare = route.query[BARE_FLAG] === '1'
   try {
     const read = await api.card(props.slug, num.value)
     if (!live()) return
@@ -107,7 +108,7 @@ async function load(): Promise<void> {
     error.value = null
   } catch (e) {
     if (!live()) return
-    if (e instanceof ApiError && e.status === 404 && (await inGlobal(live))) return
+    if (e instanceof ApiError && e.status === 404 && (await inGlobal(live, bare))) return
     if (!live()) return
     error.value = e
     return
@@ -189,7 +190,8 @@ watch(
   () => cardActionState.changed,
   (c) => c.key === `${props.slug}/${num.value}` && void load(),
 )
-watch(() => [props.slug, props.number], () => {
+// The flag of a bare reference is part of the address: a lookup belongs to the address it began under.
+watch(() => [props.slug, props.number, route.query[BARE_FLAG]], () => {
   reads.drop()
   card.value = null
   storyTitle.value = ''

@@ -481,7 +481,7 @@ watch(storyFilter, () => {
         </button>
         <div v-if="!cols[s].collapsed" class="mt-2 space-y-2">
           <button v-if="s === 'ready' && canIn(slug, 'member')" type="button" class="btn btn-quiet w-full justify-start text-muted" @click="adding = true"><IconPlus />Add card</button>
-          <ErrorBanner :error="cols[s].error" :retry="() => void loadColumn(s, cols[s].failedMore)" />
+          <ErrorBanner :error="cols[s].error" :retry="() => void loadColumn(s, cols[s].failedMore, !cols[s].failedMore)" />
           <div v-if="!cols[s].loaded && !cols[s].error" class="space-y-2" role="status">
             <span class="sr-only">Loading {{ s }}…</span>
             <div v-for="i in 3" :key="i" class="skeleton h-16"></div>

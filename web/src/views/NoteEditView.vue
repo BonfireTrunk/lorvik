@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import ErrorBanner from '../components/ErrorBanner.vue'
 import LoadState from '../components/LoadState.vue'
-import { useAction } from '../composables/useAction'
 import { useProjectQuery } from '../composables/useProjectQuery'
 import { ApiError, api } from '../lib/api'
-import { newestOnly } from '../lib/newest'
 import { sendOnModEnter } from '../lib/sendKey'
 import type { Note, UpdateNote } from '../lib/types'
 import IconArrowLeft from '~icons/lucide/arrow-left'
@@ -21,7 +19,8 @@ const project = useProjectQuery()
 const note = ref<Note | null>(null)
 const title = ref('')
 const body = ref('')
-const { busy, error, run } = useAction()
+const busy = ref(false)
+const error = ref<unknown>(null)
 
 // What the form was last in step with: the version and the two fields as the server held them. Only a field that
 // differs from it is sent, so a field this person did not touch cannot overwrite someone else's change to it.
@@ -32,32 +31,33 @@ const conflicted = ref(false)
 // True from the conflict answer until the note has been read again: Save waits, so a second pass cannot undo the first.
 const reconciling = ref(false)
 const form = ref<HTMLFormElement | null>(null)
-// A note read for another address, or a conflict read for a note since left, is not applied.
-const reads = newestOnly()
+// One generation per note on screen. A load, a save and a conflict read keep the generation they began in and the id of
+// their note, and change nothing (the form, the address, the error, the busy flags) once the page has moved on.
+let generation = 0
 
 // A page-only note keeps its page, so an empty body is fine while it has one.
 const hasText = computed(() => !!body.value.trim() || (note.value?.page_bytes ?? 0) > 0)
 const canSubmit = computed(() => !busy.value && !reconciling.value && !!title.value.trim() && hasText.value && !clashes.value.length)
 
 async function load(): Promise<void> {
-  const live = reads.begin()
+  const mine = ++generation
   try {
     const n = await api.note(props.noteKey, project.value)
-    if (!live()) return
+    if (mine !== generation) return
+    error.value = null
     note.value = n
     title.value = n.title
     body.value = n.body ?? ''
     base.value = { version: n.version, title: n.title, body: n.body ?? '' }
   } catch (e) {
-    if (live()) error.value = e
+    if (mine === generation) error.value = e
   }
 }
 
 // After a conflict: the fields this person did not touch take the other person's text, a field both changed is asked.
-async function reconcile(): Promise<void> {
-  const live = reads.now()
-  const theirs = await api.note(props.noteKey, project.value)
-  if (!live()) return
+async function reconcile(started: number, id: string): Promise<void> {
+  const theirs = await api.note(id)
+  if (started !== generation) return
   const was = base.value
   const mine: Record<Field, string> = { title: title.value, body: body.value }
   const now: Record<Field, string> = { title: theirs.title, body: theirs.body ?? '' }
@@ -78,7 +78,14 @@ function choose(field: Field, theirs: boolean): void {
   if (c && theirs) (field === 'title' ? title : body).value = c.theirs
   clashes.value = clashes.value.filter((x) => x.field !== field)
   // The button pressed is gone: focus goes to the next choice, or to Save.
-  void nextTick(() => (form.value?.querySelector<HTMLElement>('[data-clash] button') ?? form.value?.querySelector<HTMLElement>('button[type=submit]'))?.focus())
+  void nextTick(() => {
+    const f = form.value
+    if (!f) return
+    const target =
+      f.querySelector<HTMLElement>('[data-clash] button') ??
+      (canSubmit.value ? f.querySelector<HTMLElement>('button[type=submit]') : f.querySelector<HTMLElement>(title.value.trim() ? '#b' : '#t'))
+    target?.focus()
+  })
 }
 
 async function save(): Promise<void> {
@@ -90,29 +97,39 @@ async function save(): Promise<void> {
   if (body.value !== was.body) patch.body = body.value
   // Everything the person chose matches the note as it is: nothing to write.
   const changed = patch.title !== undefined || patch.body !== undefined
-  await run(
-    async () => {
-      if (changed) await api.updateNote(n.id, undefined, patch)
-      await router.push({ name: 'note', params: { noteKey: n.id } })
-    },
-    {
-      onError: (e) => {
-        if (e instanceof ApiError && e.isConflict) {
-          reconciling.value = true
-          void reconcile()
-            .catch((re: unknown) => (error.value = re))
-            .finally(() => (reconciling.value = false))
-        }
-      },
-    },
-  )
+  const mine = generation
+  busy.value = true
+  error.value = null
+  try {
+    if (changed) await api.updateNote(n.id, undefined, patch)
+    if (mine !== generation) return
+    await router.push({ name: 'note', params: { noteKey: n.id } })
+  } catch (e) {
+    if (mine !== generation) return
+    error.value = e
+    if (e instanceof ApiError && e.isConflict) {
+      reconciling.value = true
+      void reconcile(mine, n.id)
+        .catch((re: unknown) => {
+          if (mine === generation) error.value = re
+        })
+        .finally(() => {
+          if (mine === generation) reconciling.value = false
+        })
+    }
+  } finally {
+    if (mine === generation) busy.value = false
+  }
 }
 
 const onKeydown = sendOnModEnter(() => canSubmit.value, () => void save())
 
 onMounted(load)
+onBeforeUnmount(() => generation++)
 // The page is reused when history moves between two edit addresses.
 watch(() => [props.noteKey, project.value], () => {
+  generation++
+  busy.value = false
   note.value = null
   clashes.value = []
   conflicted.value = false

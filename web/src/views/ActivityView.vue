@@ -26,6 +26,8 @@ const loading = ref(true)
 const loadingOlder = ref(false)
 const state = ref<StreamState>('connecting')
 const error = ref<unknown>(null)
+// A failed "load older" keeps its own error: its Retry repeats that page, from the cursor held, and the rows stay.
+const olderError = ref<unknown>(null)
 
 const rows = computed(() => [...all.value].reverse())
 
@@ -62,8 +64,9 @@ async function loadOlder(): Promise<void> {
     all.value = [...page.items, ...all.value]
     olderCursor.value = page.prev ?? ''
     olderRemaining.value = page.remaining
+    olderError.value = null
   } catch (e) {
-    if (live()) error.value = e
+    if (live()) olderError.value = e
   } finally {
     // Only the read that is still current owns the flag; `start` clears it for a new scope.
     if (live()) loadingOlder.value = false
@@ -89,6 +92,7 @@ async function start(): Promise<void> {
   stop?.()
   stop = undefined
   loadingOlder.value = false
+  olderError.value = null
   all.value = []
   olderCursor.value = ''
   olderRemaining.value = 0
@@ -118,6 +122,7 @@ onBeforeUnmount(() => {
     <ul v-if="rows.length" class="list">
       <EventRow v-for="e in rows" :key="e.id" :event="e" :slug="slug" :show-project="scope === 'all'" />
     </ul>
+    <ErrorBanner :error="olderError" :retry="loadOlder" />
     <button v-if="olderCursor && olderRemaining > 0" type="button" class="btn" :disabled="loadingOlder" @click="loadOlder">
       Load older ({{ remainingLabel(olderRemaining) }} more)
     </button>

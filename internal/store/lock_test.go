@@ -38,7 +38,7 @@ func TestLockNameIsUniquePerOrg(t *testing.T) {
 	}
 }
 
-func TestUpdateLockHolderTakesTheRowOverInPlace(t *testing.T) {
+func TestUpdateLockHolderRewritesTheRowOfARenewal(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
 	old := e.lock("gen", time.Minute)
@@ -58,7 +58,7 @@ func TestUpdateLockHolderTakesTheRowOverInPlace(t *testing.T) {
 	}
 	if got.ID != old.ID || got.Holder != e.user || got.Session != "" || got.Purpose != "new work" || got.CardID == nil || *got.CardID != card.ID ||
 		!got.AcquiredAt.Equal(at(1)) || !got.ExpiresAt.Equal(at(2)) {
-		t.Errorf("after take-over = %+v, want the same row with the new holder, purpose, card and times", got)
+		t.Errorf("after the update = %+v, want the same row with the new holder, purpose, card and times", got)
 	}
 
 	if err := e.st.RenewLock(ctx, old.ID, at(5)); err != nil {

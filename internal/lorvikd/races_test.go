@@ -213,6 +213,12 @@ func (s hookStore) GetCardPage(ctx context.Context, id domain.ID) (string, error
 	return s.Store.GetCardPage(ctx, id)
 }
 
+func (s hookStore) GetLock(ctx context.Context, orgID domain.ID, name string) (domain.Lock, error) {
+	l, err := s.Store.GetLock(ctx, orgID, name)
+	s.h.pause("GetLock.after")
+	return l, err
+}
+
 // harness is one org with two owners and a project, served by a Service over
 // the hooked store.
 type harness struct {

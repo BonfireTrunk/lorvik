@@ -1,5 +1,5 @@
 import { resolveActors, setActorLoader } from './actors'
-import { auth, tokenGate, clearSession, replaceToken } from './auth'
+import { auth, syncSession, tokenRefused, tokenRotated } from './auth'
 import { noteUnread, unread } from './inbox'
 import type {
   Actors,
@@ -155,21 +155,27 @@ export function authHeaders(token: string): Record<string, string> {
 
 /**
  * Reads the headers every response may carry: a rotated token replaces the
- * stored one at once, and the unread count feeds the header badge. `sent` is the
+ * stored one at once (only while that still holds `sent`), and the unread count feeds the header badge. `sent` is the
  * session token the request carried, or null when it carried an explicit one (a
  * sign-in), which belongs to no session yet: an answer to a session that has since
  * ended or changed must not touch the current one.
  */
 export function readResponseHeaders(res: Response, sent: string | null): void {
-  if (!sent || sent !== auth.token) return
+  if (!sent) return
   const next = res.headers.get(HEADER_TOKEN)
-  if (next) replaceToken(next)
-  noteUnread(res.headers.get(HEADER_UNREAD))
+  if (next) tokenRotated(sent, next)
+  if (sent === auth.token || next === auth.token) noteUnread(res.headers.get(HEADER_UNREAD))
+}
+
+/** The error of a request that was not sent because the session changed in another tab. */
+export function sessionChanged(): ApiError {
+  return new ApiError(0, { title: 'Session changed', status: 0, detail: 'The session of this browser changed in another tab. This page is starting over.' })
 }
 
 async function request<T>(method: string, path: string, opts: Options = {}): Promise<T> {
-  // A tab that slept through a token change must not send its old token first.
-  if (opts.token === undefined && tokenGate.pending) await tokenGate.pending
+  // The session is checked and its token read in one synchronous step, so an old token is never sent first and a write
+  // never goes out as another account.
+  if (opts.token === undefined && !syncSession()) throw sessionChanged()
   const token = opts.token ?? auth.token
   const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders(token), ...opts.headers }
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
@@ -187,7 +193,7 @@ async function request<T>(method: string, path: string, opts: Options = {}): Pro
   readResponseHeaders(res, opts.token !== undefined ? null : token)
   const next = res.headers.get(HEADER_TOKEN)
   if (next) opts.rotated?.(next)
-  if (res.status === 401 && opts.token === undefined && token !== '' && token === auth.token) clearSession()
+  if (res.status === 401 && opts.token === undefined && token !== '') tokenRefused(token)
   if (!res.ok) throw new ApiError(res.status, await toProblem(res))
   if (res.status === 204) return undefined as T
   const data = (await res.json()) as T
