@@ -68,7 +68,7 @@ func (s *Service) signInGitHub(ctx context.Context, prof githubProfile, ask sign
 // the same identity at once; the loser runs again and finds the winner's row.
 func identityRace(err error) bool {
 	ve, ok := errors.AsType[*domain.ValidationError](err)
-	return ok && ve.Field == "identities_provider_key"
+	return ok && ve.Constraint == "identities_provider_key"
 }
 
 // upsertGitHubUser finds the user behind a GitHub profile by the numeric id

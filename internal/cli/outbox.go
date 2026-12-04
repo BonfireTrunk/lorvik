@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
@@ -349,6 +350,13 @@ type signIn struct {
 	whoOK bool
 	// tried is set once a client was attempted: a later attempt is a retry.
 	tried bool
+
+	// saved is the token the config file held when this process last read or
+	// wrote it there. The client's own token is newer when a rotation could not
+	// be saved. mu orders a rotation (a stream may report one from its own
+	// goroutine) with taking up another command's successor.
+	mu    sync.Mutex
+	saved string
 }
 
 // stillSignedIn reports whether a config file still holds the sign-in the
@@ -708,10 +716,10 @@ func (a *app) flushOutbox(c *client.Client, slug string) {
 		err = a.drain(ctx, c, o, slug, eligible, func(out sendOutcome) {
 			if out.refusal != nil {
 				told[out.entry.ID] = true
-				fmt.Fprintf(a.errOut(), "lorvik: queued %s was refused: %s; see lorvik sync --list\n", out.entry.what(), out.refusal.Message)
+				fmt.Fprintf(a.errOut(), "lorvik: queued %s was refused: %s; see lorvik sync --list\n", out.entry.what(), cmdutil.Clean(out.refusal.Message))
 				return
 			}
-			fmt.Fprintf(a.errOut(), "lorvik: sent queued %s\n", sentWhat(out))
+			fmt.Fprintf(a.errOut(), "lorvik: sent queued %s\n", cmdutil.Clean(sentWhat(out)))
 		})
 		switch {
 		case err == nil:
@@ -719,7 +727,7 @@ func (a *app) flushOutbox(c *client.Client, slug string) {
 			a.outboxDown = err
 			return
 		default:
-			fmt.Fprintf(a.errOut(), "lorvik: %v\n", err)
+			fmt.Fprintf(a.errOut(), "lorvik: %s\n", cmdutil.Clean(err.Error()))
 		}
 		if es, err = o.read(); err != nil {
 			return
@@ -736,10 +744,10 @@ func (a *app) flushOutbox(c *client.Client, slug string) {
 		}
 	}
 	if line := waitingLine(waiting, refused); line != "" {
-		fmt.Fprintf(a.errOut(), "lorvik: %s\n", line)
+		fmt.Fprintf(a.errOut(), "lorvik: %s\n", cmdutil.Clean(line))
 	}
 	if line := otherSignInLine(es, who, server, slug); line != "" {
-		fmt.Fprintf(a.errOut(), "lorvik: %s\n", line)
+		fmt.Fprintf(a.errOut(), "lorvik: %s\n", cmdutil.Clean(line))
 	}
 }
 

@@ -253,7 +253,7 @@ func (a *app) syncSend(cmd *cobra.Command) error {
 		}
 	}
 	if se, ok := errors.AsType[*stopError](stop); ok {
-		fmt.Fprintf(a.errOut(), "lorvik: %v\n", se)
+		fmt.Fprintf(a.errOut(), "lorvik: %s\n", cmdutil.Clean(se.Error()))
 		stop = &cmdutil.ExitError{Code: cmdutil.ExitCode(se.err), Err: errors.Join(cmdutil.ErrSilent, se)}
 	}
 	if a.asJSON {

@@ -57,10 +57,9 @@ Configuration is by environment variable, read by `internal/config` (prefix `LOR
 | `LORVIK_AUTO_MIGRATE` | `false` | apply pending migrations when `serve` starts |
 | `LORVIK_SHUTDOWN_TIMEOUT` | `15s` | graceful shutdown bound |
 | `LORVIK_DEV_UI_PROXY` | none | proxy the UI to a Vite dev server (development only) |
-| `LORVIK_CORS_ORIGINS` | none | comma-separated browser origins allowed cross-origin |
 | `LORVIK_AUTH_PASSWORD` | `false` | enable `POST /login` (see `docs/requirements/login.md`) |
 | `LORVIK_GITHUB_CLIENT_ID`, `LORVIK_GITHUB_CLIENT_SECRET` | none | GitHub OAuth app; GitHub sign-in is on when both are set |
-| `LORVIK_PUBLIC_URL` | derived per request | externally visible base URL, for OAuth redirects |
+| `LORVIK_PUBLIC_URL` | derived per request | externally visible base URL, for OAuth redirects and the cookies' Secure flag; with GitHub sign-in on and no value the server logs a warning at start; an https value also turns on `Strict-Transport-Security` |
 | `LORVIK_TRUSTED_PROXIES` | none | comma-separated IP addresses or CIDR ranges of the reverse proxies in front of the server. Set it when there is one: the sign-in limits then count each client by the address the proxy reports in `X-Forwarded-For`; without it every client behind the proxy shares one allowance, and the server logs one warning when it sees the header from an unlisted peer. A range covering every address is refused (`docs/requirements/login.md` 2.1a) |
 | `LORVIK_BOOTSTRAP_PASSWORD` | none | read only by `lorvikd admin bootstrap`, not by `serve` |
 

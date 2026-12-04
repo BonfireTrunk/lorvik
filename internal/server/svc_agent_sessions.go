@@ -88,6 +88,9 @@ func (s *Service) PutAgentSessionGrant(ctx context.Context, id domain.ID, label,
 		if _, err := tx.PutAgentSessionGrant(ctx, g); err != nil {
 			return fmt.Errorf("grant chat %s of %s in %s: %w", label, agent.Name, slug, err)
 		}
+		if err := s.releaseClaimsOfActors(ctx, tx, p, agent.Ref()); err != nil {
+			return err
+		}
 		pl := payload(agent.Name, "project", slug, "session", label, "rights", rights.Names())
 		if g.EndsAt != nil {
 			pl["ends_at"] = *g.EndsAt
@@ -130,7 +133,10 @@ func (s *Service) DeleteAgentSessionGrant(ctx context.Context, id domain.ID, lab
 		if err != nil {
 			return fmt.Errorf("grant of chat %s of %s in %s: %w", label, agent.Name, slug, err)
 		}
-		return s.removeSessionGrant(ctx, tx, p, agent, slug, g)
+		if err := s.removeSessionGrant(ctx, tx, p, agent, slug, g); err != nil {
+			return err
+		}
+		return s.releaseClaimsOfActors(ctx, tx, p, agent.Ref())
 	})
 }
 

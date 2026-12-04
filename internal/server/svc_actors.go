@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
 	"github.com/BonfireTrunk/lorvik/internal/domain"
@@ -201,7 +202,7 @@ func (s *Service) Actors(ctx context.Context, ids []domain.ID) (apitypes.Actors,
 		if err != nil {
 			return apitypes.Actors{}, fmt.Errorf("check membership: %w", err)
 		}
-		if m.Status == domain.RecordPending && p.Actor != u.Ref() && !p.seesPendingMembers() {
+		if m.Status == domain.RecordPending && p.Actor != u.Ref() && !p.seesPendingMembers() || m.InvitationExpired(s.now()) {
 			continue
 		}
 		// An org writes an invitation alone, and a removed row outlives the membership: neither may open the person's record.
@@ -237,7 +238,7 @@ func (s *Service) ListMembers(ctx context.Context, all bool, token string, limit
 		return apitypes.MemberList{}, err
 	}
 	ms, remaining, err := s.store.ListMemberships(ctx, p.OrgID, query.MemberFilter{
-		All: all && p.seesPendingMembers(), Page: query.Page{Limit: limit}, Cursor: cur.memberCursor(),
+		All: all && p.seesPendingMembers(), InvitationsSentAfter: s.now().Add(-domain.InvitationTTL), Page: query.Page{Limit: limit}, Cursor: cur.memberCursor(),
 	})
 	if err != nil {
 		return apitypes.MemberList{}, fmt.Errorf("list members: %w", err)
@@ -402,6 +403,12 @@ func (s *Service) PutMember(ctx context.Context, target domain.ActorRef, in apit
 			return fmt.Errorf("put membership: %w", err)
 		}
 		out = saved
+		if err := s.withdrawInvitations(ctx, tx, p.OrgID, target, role); err != nil {
+			return err
+		}
+		if err := s.releaseClaimsOfActors(ctx, tx, p, target); err != nil {
+			return err
+		}
 		return s.emitP(ctx, tx, p, nil, typ, membershipSubject(target.ID), grantPayload(target, role, rights, nil))
 	})
 	if err != nil {
@@ -443,6 +450,35 @@ func (s *Service) RemoveMember(ctx context.Context, target domain.ActorRef) erro
 	})
 }
 
+// withdrawInvitations removes the open invitations a person sent in the org
+// that a person with role could not send, all of them for role 0. It runs
+// whenever someone's place in the org ends or their role drops.
+func (s *Service) withdrawInvitations(ctx context.Context, tx Store, orgID domain.ID, who domain.ActorRef, role domain.Role) error {
+	if who.Kind != domain.ActorUser {
+		return nil
+	}
+	if err := tx.WithdrawInvitations(ctx, orgID, who.ID, role.MaxGrant(), s.now()); err != nil {
+		return fmt.Errorf("withdraw invitations: %w", err)
+	}
+	return nil
+}
+
+// invitationOpen reports whether the invitation m can still be accepted: it
+// has not expired, and its sender is still a member who may give that role.
+func (s *Service) invitationOpen(ctx context.Context, st Store, m domain.Membership, now time.Time) (bool, error) {
+	if m.InvitationExpired(now) {
+		return false, nil
+	}
+	sender, err := st.GetMembership(ctx, m.OrgID, domain.ActorRef{Kind: domain.ActorUser, ID: *m.GrantedBy})
+	if errors.Is(err, domain.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("load sender: %w", err)
+	}
+	return sender.Status.Alive() && sender.Role.Can(domain.PermMemberManage) && sender.Role.CanGrant(m.Role), nil
+}
+
 // endMembership ends m, a place in p's org: the row is marked removed, the
 // tokens the actor holds in the org are revoked, an agent's chats lose their
 // grants and the actor's assignments that no longer hold are dropped.
@@ -454,6 +490,9 @@ func (s *Service) endMembership(ctx context.Context, tx Store, p Principal, m do
 	if err := tx.RevokeTokensForActor(ctx, p.OrgID, m.Actor); err != nil {
 		return fmt.Errorf("revoke tokens: %w", err)
 	}
+	if err := s.withdrawInvitations(ctx, tx, p.OrgID, m.Actor, 0); err != nil {
+		return err
+	}
 	if m.Actor.Kind == domain.ActorAgent {
 		agent, err := tx.GetAgent(ctx, m.Actor.ID)
 		if err != nil {
@@ -462,6 +501,9 @@ func (s *Service) endMembership(ctx context.Context, tx Store, p Principal, m do
 		if err := s.endSessionGrants(ctx, tx, p, agent, nil); err != nil {
 			return err
 		}
+	}
+	if err := s.releaseClaimsOfActors(ctx, tx, p, m.Actor); err != nil {
+		return err
 	}
 	return s.dropAssignments(ctx, tx, p, m.Actor)
 }

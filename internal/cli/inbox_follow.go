@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
+	"github.com/BonfireTrunk/lorvik/internal/cli/cmdutil"
 	"github.com/BonfireTrunk/lorvik/internal/client"
 )
 
@@ -52,7 +53,7 @@ func (a *app) followInbox(ctx context.Context, c *client.Client, limit int, once
 	c.Listener = true
 	f := &follower{
 		c: c, now: a.f.Time, project: a.optSlug(), limit: limit, once: once, errOut: a.errOut(),
-		renew:   func() error { return a.renewAgent(ctx, c) },
+		renew:   func() error { return a.renewToken(ctx, c) },
 		minWait: followMinBackoff, maxWait: followMaxBackoff, stable: followStable,
 		print: func(ctx context.Context, wake []apitypes.Event) error {
 			return a.printWake(ctx, wake)
@@ -80,7 +81,7 @@ func (a *app) followClient(ctx context.Context) (*client.Client, error) {
 		if !retryable(err) {
 			return nil, err
 		}
-		fmt.Fprintf(a.errOut(), "lorvik: inbox --follow: %v; retrying in %s\n", err, delay)
+		fmt.Fprintf(a.errOut(), "lorvik: inbox --follow: %s; retrying in %s\n", cmdutil.Clean(err.Error()), delay)
 		if err := a.sleep(ctx, delay); err != nil {
 			return nil, err
 		}
@@ -155,7 +156,7 @@ func (f *follower) pause(ctx context.Context, err error, began time.Time, delay 
 	if f.now().Sub(began) >= f.stable {
 		*delay = f.minWait
 	}
-	fmt.Fprintf(f.errOut, "lorvik: inbox --follow: %v; retrying in %s\n", err, *delay)
+	fmt.Fprintf(f.errOut, "lorvik: inbox --follow: %s; retrying in %s\n", cmdutil.Clean(err.Error()), *delay)
 	select {
 	case <-ctx.Done():
 		return true, nil

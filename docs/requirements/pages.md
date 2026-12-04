@@ -24,7 +24,7 @@ A card or a note may carry one self-contained HTML page beside its Markdown body
 
 ### 2.3 Intended changes
 
-- Serve pages from a separate content domain once Lorvik is hosted, so the dashboard can take a strict security policy of its own; while pages are inline it cannot, because a `srcdoc` frame inherits the dashboard's policy (#210, option C).
+- Serve pages from a separate content domain once Lorvik is hosted, so the dashboard can take a `script-src` and `style-src` of its own; while pages are inline it cannot, because a `srcdoc` frame inherits the dashboard's policy and the page's inline script and style must run in it (#210, option C). Until then the dashboard's policy (`login.md` section 3, browser headers) leaves script and style open and restricts everything a script could send data through: connections, images, fonts, workers, forms, framing, `<base>` and plugins. The frame's own policy is narrower still and both apply, so the frame gains nothing from the dashboard's.
 
 ### 2.4 Known defects
 
@@ -34,7 +34,7 @@ None known.
 
 - Reading a page needs read on its card or note; writing one needs what writing the body needs. The page routes apply the same visibility as the card and note routes.
 - Page script never runs on the dashboard's origin. The frame is `sandbox="allow-scripts"` without `allow-same-origin`, so it gets an opaque origin: no access to the sign-in token in `localStorage`, the dashboard's document, cookies or storage. It cannot navigate the dashboard, open popups or modals, or submit forms.
-- The frame's policy allows inline script and style, scripts and styles from `cdnjs.cloudflare.com`, `cdn.jsdelivr.net` and `unpkg.com`, and `data:` and `blob:` images; everything else is refused: fetch, XHR, WebSocket, beacons, fonts, outside images, frames, workers, objects, form actions, `<base>`, and `eval` or `new Function`.
+- The frame's policy (its own, sent in the frame; the dashboard's applies as well, and neither may be widened by the other) allows inline script and style, scripts and styles from `cdnjs.cloudflare.com`, `cdn.jsdelivr.net` and `unpkg.com`, and `data:` and `blob:` images; everything else is refused: fetch, XHR, WebSocket, beacons, fonts, outside images, frames, workers, objects, form actions, `<base>`, and `eval` or `new Function`.
 - The dashboard takes one message from the frame, `{ lorvikPageHeight: n }`, only from its own frame's window, clamped to 240 to 4000 px, and sends nothing back. A page cannot answer a question or change anything.
 - Accepted risks: a page can navigate its own frame, put data in a CDN request URL, or open a WebRTC connection (the policy says `webrtc 'block'`, which Chrome 156 does not enforce) to send data out, can freeze the tab with a runaway script, and can draw anything, including a fake form; the dashboard's label row around the frame is outside its reach.
 

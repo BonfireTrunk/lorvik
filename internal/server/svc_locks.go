@@ -124,9 +124,6 @@ func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.Acqu
 		}
 		out = next
 		pl := map[string]any{"name": name, "purpose": in.Purpose, "ttl": int(ttl / time.Second)}
-		if in.Card != nil {
-			pl["card"] = *in.Card
-		}
 		return s.emitP(ctx, tx, p, nil, domain.EventLockAcquired, lockSubject(next), pl)
 	})
 	if err != nil {
@@ -317,6 +314,13 @@ func (l *lookup) lock(ctx context.Context, k domain.Lock) (apitypes.Lock, error)
 	}
 	if err != nil {
 		return apitypes.Lock{}, fmt.Errorf("load card of lock %q: %w", k.Name, err)
+	}
+	if l.readable != nil {
+		// The lock is org-wide, the card it names is not: a reader of other
+		// projects gets neither the project nor the number.
+		if ok, err := l.readable(ctx, c.ProjectID); err != nil || !ok {
+			return out, err
+		}
 	}
 	slug, err := l.projectSlug(ctx, c.ProjectID)
 	if err != nil {

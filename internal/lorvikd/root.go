@@ -85,7 +85,6 @@ variables; see "lorvikd serve --help" for the list.
   LORVIK_AUTO_MIGRATE      apply pending migrations on start (default false)
   LORVIK_SHUTDOWN_TIMEOUT  graceful shutdown bound (default 15s)
   LORVIK_DEV_UI_PROXY      proxy the UI to a Vite dev server, e.g. http://localhost:5173
-  LORVIK_CORS_ORIGINS      comma-separated browser origins allowed cross-origin
   LORVIK_AUTH_PASSWORD     enable username/password login at POST /login (default false)
   LORVIK_GITHUB_CLIENT_ID      GitHub OAuth app client id; GitHub sign-in needs it and the secret
   LORVIK_GITHUB_CLIENT_SECRET  GitHub OAuth app client secret

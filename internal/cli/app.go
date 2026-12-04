@@ -243,6 +243,9 @@ func (a *app) anonClient(server string) (*client.Client, error) {
 	if a.f.Client != nil {
 		return a.client()
 	}
+	if err := refuseClearText(server); err != nil {
+		return nil, err
+	}
 	c, err := client.New(server, "")
 	if err != nil {
 		return nil, err

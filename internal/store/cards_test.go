@@ -248,6 +248,10 @@ func TestClaimsRenewPastHalfLeaseAndExpire(t *testing.T) {
 	if err != nil || len(mine) != 2 {
 		t.Errorf("claims by agent = %d, %v; want 2", len(mine), err)
 	}
+	inProject, err := e.st.ListClaimsByProject(ctx, fresh.ProjectID)
+	if err != nil || len(inProject) != 3 {
+		t.Errorf("claims in the project = %d, %v; want 3", len(inProject), err)
+	}
 	sweep, err := e.st.ListExpiredClaims(ctx, t0.Add(20*time.Minute), maxPageSize)
 	if err != nil {
 		t.Fatal(err)

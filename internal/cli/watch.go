@@ -71,6 +71,9 @@ Examples:
 				}
 			}
 			for {
+				if err = a.renewToken(ctx, c); err != nil {
+					return err
+				}
 				err = c.StreamEvents(ctx, slug, after, func(e apitypes.Event) error {
 					after = cmp.Or(e.Position, after)
 					if e.Subject.Type == "card" && e.Subject.Number == n {
@@ -82,9 +85,9 @@ Examples:
 				if err != nil || seen != nil || ctx.Err() != nil {
 					break
 				}
-				// Reopen only a stream that ended with the agent's token.
+				// Reopen only a stream that ended with a token to replace.
 				old := c.Token()
-				if err = a.renewAgent(ctx, c); err != nil || c.Token() == old {
+				if err = a.renewToken(ctx, c); err != nil || c.Token() == old {
 					break
 				}
 			}

@@ -175,6 +175,9 @@ SELECT * FROM claims
 WHERE org_id = @org_id AND actor_kind = @actor_kind AND actor_id = @actor_id
 ORDER BY expires_at, card_id;
 
+-- name: ListClaimsByProject :many
+SELECT * FROM claims WHERE project_id = @project_id ORDER BY card_id;
+
 -- name: RenewClaims :many
 -- Only rows inside the second half of their lease are touched; expires_at is
 -- not indexed, so the update is heap-only. any_session is false for an

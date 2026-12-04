@@ -85,18 +85,22 @@ func (r Role) Can(p Permission) bool {
 // org, private ones included, with its own role.
 func (r Role) SeesEveryProject() bool { return r >= RoleAdmin }
 
-// CanGrant reports whether an actor with role r may grant role target to
-// someone else. Admins grant up to reviewer; owners grant anything.
-func (r Role) CanGrant(target Role) bool {
+// MaxGrant is the highest role a person with role r may grant to someone
+// else: owners grant anything, admins up to reviewer, others nothing (0).
+func (r Role) MaxGrant() Role {
 	switch {
 	case r >= RoleOwner:
-		return target.Valid()
+		return RoleOwner
 	case r >= RoleAdmin:
-		return target.Valid() && target <= RoleReviewer
+		return RoleReviewer
 	default:
-		return false
+		return 0
 	}
 }
+
+// CanGrant reports whether an actor with role r may grant role target to
+// someone else.
+func (r Role) CanGrant(target Role) bool { return target.Valid() && target <= r.MaxGrant() }
 
 var permissions = names[Permission]{"permission",
 	[]Permission{PermRead, PermCardWrite, PermQuestionAsk, PermDecisionPropose, PermNoteWrite, PermCommentWrite,

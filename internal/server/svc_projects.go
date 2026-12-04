@@ -218,9 +218,24 @@ func (s *Service) UpdateProject(ctx context.Context, slug string, in apitypes.Up
 			return err
 		}
 		role = a.role
+		// The cards claimed in the project are locked before its row
+		// (lockorder.go), for the claims a change of visibility releases.
+		var claimed []domain.ID
+		visibilityChanges := in.Visibility != nil && *in.Visibility != proj.Visibility.String()
+		if visibilityChanges {
+			if claimed, perr = lockClaimedCards(ctx, tx, proj.ID); perr != nil {
+				return perr
+			}
+		}
+		before := proj.Visibility
 		proj, perr = tx.LockProject(ctx, proj.ID)
 		if perr != nil {
 			return fmt.Errorf("lock project: %w", perr)
+		}
+		// Which cards were locked followed from the visibility read before the
+		// lock, so another edit of it in between means starting over.
+		if in.Visibility != nil && proj.Visibility != before {
+			return fmt.Errorf("%w: the project's visibility changed while it was being edited", domain.ErrRowsMoved)
 		}
 		typ := domain.EventProjectUpdated
 		if in.Name != nil {
@@ -280,6 +295,11 @@ func (s *Service) UpdateProject(ctx context.Context, slug string, in apitypes.Up
 			return fmt.Errorf("update project: %w", uerr)
 		}
 		out = updated
+		if visibilityChanges {
+			if err := s.releaseClaimsInProject(ctx, tx, p, out, claimed); err != nil {
+				return err
+			}
+		}
 		return s.emitP(ctx, tx, p, &out.ID, typ, projectSubject(out.ID),
 			payload(out.Name, "slug", out.Slug, "visibility", out.Visibility.String(), "status", recordStatus(out.Status, "archived"), "agent_join", out.AgentJoin.String()))
 	})
@@ -349,6 +369,9 @@ func (s *Service) PutProjectMember(ctx context.Context, slug string, target doma
 			return fmt.Errorf("put project member: %w", err)
 		}
 		out, pslug = saved, proj.Slug
+		if err := s.releaseClaimsOfActors(ctx, tx, p, target); err != nil {
+			return err
+		}
 		return s.emitP(ctx, tx, p, &proj.ID, domain.EventMembershipGranted, membershipSubject(target.ID),
 			grantPayload(target, role, rights, map[string]any{"project": proj.Slug}))
 	})
@@ -388,6 +411,9 @@ func (s *Service) RemoveProjectMember(ctx context.Context, slug string, target d
 			if err := s.endSessionGrants(ctx, tx, p, agent, &proj.ID); err != nil {
 				return err
 			}
+		}
+		if err := s.releaseClaimsOfActors(ctx, tx, p, target); err != nil {
+			return err
 		}
 		if err := s.dropAssignments(ctx, tx, p, target); err != nil {
 			return err

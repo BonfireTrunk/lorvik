@@ -994,6 +994,41 @@ func (q *Queries) ListClaimsByActor(ctx context.Context, arg ListClaimsByActorPa
 	return items, nil
 }
 
+const listClaimsByProject = `-- name: ListClaimsByProject :many
+SELECT card_id, org_id, project_id, actor_kind, actor_id, session, expires_at, created_at, lease_seconds, ending_announced_for FROM claims WHERE project_id = $1 ORDER BY card_id
+`
+
+func (q *Queries) ListClaimsByProject(ctx context.Context, projectID int64) ([]Claim, error) {
+	rows, err := q.db.Query(ctx, listClaimsByProject, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Claim
+	for rows.Next() {
+		var i Claim
+		if err := rows.Scan(
+			&i.CardID,
+			&i.OrgID,
+			&i.ProjectID,
+			&i.ActorKind,
+			&i.ActorID,
+			&i.Session,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.LeaseSeconds,
+			&i.EndingAnnouncedFor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listComments = `-- name: ListComments :many
 SELECT id, card_id, actor_kind, actor_id, body FROM comments
 WHERE card_id = $1 AND ($2::bigint = 0 OR id < $2::bigint)

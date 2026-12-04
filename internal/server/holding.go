@@ -24,6 +24,9 @@ func (s *Service) holding(ctx context.Context, p Principal) (apitypes.Holding, e
 	}
 	now := s.now()
 	claims = slices.DeleteFunc(claims, func(cl domain.Claim) bool { return cl.Expired(now) || !cl.OwnedBy(p.Actor, p.Session) })
+	if claims, err = s.readableClaims(ctx, p, claims); err != nil {
+		return apitypes.Holding{}, err
+	}
 	slices.SortFunc(claims, func(a, b domain.Claim) int {
 		return cmp.Or(a.ExpiresAt.Compare(b.ExpiresAt), cmp.Compare(a.CardID, b.CardID))
 	})

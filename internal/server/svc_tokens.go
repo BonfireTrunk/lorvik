@@ -212,8 +212,11 @@ func (s *Service) rotateToken(ctx context.Context, tok domain.Token, now time.Ti
 }
 
 // tokenReuse revokes a rotated token that is still presented after its grace
-// period and records the fact, since the old secret is evidently in use. A
-// token no longer rotated by then was handled by another request.
+// period, and every successor it was replaced by, and records the fact: the
+// old secret is evidently in use, so whoever got a successor by presenting it
+// in the window holds a live token. The honest client that never received
+// its successor signs in again. A token no longer rotated by then was
+// handled by another request.
 func (s *Service) tokenReuse(ctx context.Context, tok domain.Token, now time.Time) error {
 	return s.store.WithTx(ctx, func(tx Store) error {
 		tok, err := tx.LockToken(ctx, tok.ID)
@@ -227,8 +230,27 @@ func (s *Service) tokenReuse(ctx context.Context, tok domain.Token, now time.Tim
 		if err := tx.UpdateToken(ctx, tok); err != nil {
 			return fmt.Errorf("revoke reused token: %w", err)
 		}
+		revoked := 0
+		for next := tok.ReplacedBy; next != nil; {
+			succ, err := tx.LockToken(ctx, *next)
+			if errors.Is(err, domain.ErrNotFound) {
+				break
+			}
+			if err != nil {
+				return fmt.Errorf("load successor token: %w", err)
+			}
+			next = succ.ReplacedBy
+			if succ.Status == domain.RecordRevoked {
+				continue
+			}
+			succ.Status = domain.RecordRevoked
+			if err := tx.UpdateToken(ctx, succ); err != nil {
+				return fmt.Errorf("revoke successor token: %w", err)
+			}
+			revoked++
+		}
 		return s.emit(ctx, tx, tok.Actor, tok.OrgID, domain.EventTokenReuseDetected, tokenSubject(tok.ID),
-			map[string]any{"prefix": tok.Prefix, "rotated_at": tok.ExpiresAt.Add(-domain.TokenRotationGrace), "seen_at": now})
+			map[string]any{"prefix": tok.Prefix, "rotated_at": tok.ExpiresAt.Add(-domain.TokenRotationGrace), "seen_at": now, "successors_revoked": revoked})
 	})
 }
 

@@ -29,6 +29,8 @@ type fakeStore struct {
 	lockLog []domain.ID
 	// beforeLock, when set, runs as LockCard starts, with mu held.
 	beforeLock func(domain.ID)
+	// beforeLockProject, when set, runs as LockProject starts, with mu held.
+	beforeLockProject func(domain.ID)
 	// countCardsCalls is how often CountCards ran.
 	countCardsCalls int
 
@@ -318,7 +320,7 @@ func (f *fakeStore) ListMemberships(_ context.Context, orgID domain.ID, q query.
 	defer f.mu.Unlock()
 	var out []domain.Membership
 	for _, m := range f.members {
-		if m.OrgID == orgID && (q.All || m.Status.Alive()) {
+		if m.OrgID == orgID && (q.All || m.Status.Alive()) && (!m.Invited() || q.InvitationsSentAfter.IsZero() || m.UpdatedAt.After(q.InvitationsSentAfter)) {
 			out = append(out, *m)
 		}
 	}
@@ -379,6 +381,17 @@ func (f *fakeStore) ListMembershipsForActor(_ context.Context, a domain.ActorRef
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeStore) WithdrawInvitations(_ context.Context, orgID, user domain.ID, max domain.Role, now time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, m := range f.members {
+		if m.OrgID == orgID && m.Invited() && *m.GrantedBy == user && m.Role > max {
+			m.Status, m.UpdatedAt = domain.RecordRemoved, now
+		}
+	}
+	return nil
 }
 
 func (f *fakeStore) ListOpenMembershipsForActor(_ context.Context, a domain.ActorRef) ([]domain.Membership, error) {
@@ -889,6 +902,11 @@ func (f *fakeStore) CountCards(_ context.Context, projectID domain.ID) (query.Ca
 }
 
 func (f *fakeStore) LockProject(ctx context.Context, id domain.ID) (domain.Project, error) {
+	f.mu.Lock()
+	if f.beforeLockProject != nil {
+		f.beforeLockProject(id)
+	}
+	f.mu.Unlock()
 	return f.GetProject(ctx, id)
 }
 
@@ -1471,6 +1489,19 @@ func (f *fakeStore) DeleteClaim(_ context.Context, cardID domain.ID) error {
 	delete(f.claims, cardID)
 	delete(f.endingAnnounced, cardID)
 	return nil
+}
+
+func (f *fakeStore) ListClaimsByProject(_ context.Context, projectID domain.ID) ([]domain.Claim, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []domain.Claim
+	for _, c := range f.claims {
+		if c.ProjectID == projectID {
+			out = append(out, *c)
+		}
+	}
+	slices.SortFunc(out, func(a, b domain.Claim) int { return cmp.Compare(a.CardID, b.CardID) })
+	return out, nil
 }
 
 func (f *fakeStore) ListClaimsByActor(_ context.Context, orgID domain.ID, a domain.ActorRef) ([]domain.Claim, error) {

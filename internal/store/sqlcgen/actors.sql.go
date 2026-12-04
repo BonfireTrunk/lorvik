@@ -1734,3 +1734,26 @@ func (q *Queries) UpdateUser(ctx context.Context, arg UpdateUserParams) (User, e
 	)
 	return i, err
 }
+
+const withdrawInvitations = `-- name: WithdrawInvitations :exec
+UPDATE memberships SET status = -10, updated_at = $1
+WHERE org_id = $2 AND status = 0 AND granted_by_user_id = $3 AND role > $4
+`
+
+type WithdrawInvitationsParams struct {
+	Now             time.Time `db:"now"`
+	OrgID           int64     `db:"org_id"`
+	GrantedByUserID *int64    `db:"granted_by_user_id"`
+	Max             int16     `db:"max"`
+}
+
+// Invitations are pending rows with a granter; a withdrawn one is removed.
+func (q *Queries) WithdrawInvitations(ctx context.Context, arg WithdrawInvitationsParams) error {
+	_, err := q.db.Exec(ctx, withdrawInvitations,
+		arg.Now,
+		arg.OrgID,
+		arg.GrantedByUserID,
+		arg.Max,
+	)
+	return err
+}

@@ -46,11 +46,13 @@ type Printer struct {
 }
 
 // NewPrinter builds a Printer on the stdout of s. now and name may be nil.
+// What it writes goes through Clean, so text a person or an agent stored
+// cannot drive the terminal.
 func NewPrinter(s *IOStreams, now func() time.Time, name NameFunc) *Printer {
 	if now == nil {
 		now = time.Now
 	}
-	return &Printer{W: s.Out, Now: now, Color: s.ColorEnabled(), Name: name}
+	return &Printer{W: cleaningWriter{s.Out}, Now: now, Color: s.ColorEnabled(), Name: name}
 }
 
 // Line writes one line.
