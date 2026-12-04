@@ -9,9 +9,11 @@
 #   LORVIK_DOWNLOAD_BASE   directory or URL prefix holding the archive and
 #                          checksums.txt, replacing the GitHub release URL.
 #                          A network source must be https; plain http is
-#                          accepted for localhost only. Redirects may not
-#                          leave https, and a localhost http source may not
-#                          redirect at all.
+#                          accepted for localhost only, never through a
+#                          proxy. Redirects may not leave https, and a
+#                          localhost http source may not redirect at all.
+#                          Without curl, wget downloads from https sources
+#                          that do not redirect (GitHub does: install curl).
 set -eu
 
 REPO="BonfireTrunk/lorvik"
@@ -47,7 +49,7 @@ http://*)
 	authority=${base#http://}
 	authority=${authority%%/*}
 	case "$authority" in
-	*@*) fail "refusing $base: a user name in the URL" ;;
+	*@*) fail "refusing the download source: a user name or password in the URL" ;;
 	esac
 	case "$authority" in
 	localhost | localhost:* | 127.0.0.1 | 127.0.0.1:* | '[::1]' | '[::1]:'*) ;;
@@ -68,15 +70,19 @@ fetch() {
 	https://*)
 		if command -v curl >/dev/null 2>&1; then
 			curl -fsSL --proto '=https' --proto-redir '=https' -o "$2" "$base/$1"
+		elif command -v wget >/dev/null 2>&1; then
+			# wget cannot refuse a redirect from https to http, so it follows none.
+			wget -q --max-redirect=0 -O "$2" "$base/$1" ||
+				fail "could not download $1 from the download source. Without curl this works only when the source does not redirect (GitHub does): install curl"
 		else
-			fail "curl is required for an https download: wget cannot refuse a redirect to http"
+			fail "curl is required for an https download"
 		fi
 		;;
 	http://*)
 		if command -v curl >/dev/null 2>&1; then
-			curl -fsSL --proto '=http' --max-redirs 0 -o "$2" "$base/$1"
+			curl -fsSL --noproxy '*' --proto '=http' --max-redirs 0 -o "$2" "$base/$1"
 		elif command -v wget >/dev/null 2>&1; then
-			wget -q --max-redirect=0 -O "$2" "$base/$1"
+			wget -q --no-proxy --max-redirect=0 -O "$2" "$base/$1"
 		else
 			fail "curl or wget is required"
 		fi
@@ -96,11 +102,15 @@ sha256_of() {
 }
 
 printf 'Downloading %s\n' "$asset" >&2
-fetch "$asset" "$tmp/$asset" || fail "could not download $asset from $base"
-fetch checksums.txt "$tmp/checksums.txt" || fail "could not download checksums.txt from $base"
+fetch "$asset" "$tmp/$asset" || fail "could not download $asset from the download source"
+fetch checksums.txt "$tmp/checksums.txt" || fail "could not download checksums.txt from the download source"
 
-want=$(awk -v f="$asset" '$2 == f { print $1 }' "$tmp/checksums.txt")
+# A record is "<64 hex>  <name>" or "<64 hex> *<name>"; the name is the whole
+# rest of the line.
+want=$(awk -v f="$asset" 'length($0) > 66 && substr($0, 1, 64) ~ /^[0-9a-fA-F]+$/ &&
+	(substr($0, 65, 2) == "  " || substr($0, 65, 2) == " *") && substr($0, 67) == f { print tolower(substr($0, 1, 64)) }' "$tmp/checksums.txt")
 [ -n "$want" ] || fail "$asset is not listed in checksums.txt"
+[ "$(printf '%s\n' "$want" | wc -l)" -eq 1 ] || fail "$asset is listed more than once in checksums.txt"
 got=$(sha256_of "$tmp/$asset")
 [ "$want" = "$got" ] || fail "checksum mismatch for $asset: expected $want, got $got"
 

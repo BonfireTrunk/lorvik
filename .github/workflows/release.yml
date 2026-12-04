@@ -30,6 +30,7 @@ jobs:
       packages: write
     env:
       IMAGE: ghcr.io/bonfiretrunk/lorvikd
+      ARCHITECTURES: amd64 arm64
     defaults:
       run:
         shell: bash
@@ -90,14 +91,15 @@ jobs:
           cd "$RUNNER_TEMP/release"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern "lorvikd_${VERSION}_linux_*.tar.gz" --pattern checksums.txt
+          read -ra architectures <<< "$ARCHITECTURES"
           archives=()
-          for arch in amd64 arm64; do
+          for arch in "${architectures[@]}"; do
             archives+=("lorvikd_${VERSION}_linux_${arch}.tar.gz")
           done
           "$GITHUB_WORKSPACE/scripts/check-checksums.sh" . "${archives[@]}"
-          for arch in amd64 arm64; do
-            mkdir "$RUNNER_TEMP/context/linux_$arch"
-            tar -xzf "lorvikd_${VERSION}_linux_${arch}.tar.gz" -C "$RUNNER_TEMP/context/linux_$arch" lorvikd
+          for i in "${!architectures[@]}"; do
+            mkdir "$RUNNER_TEMP/context/linux_${architectures[$i]}"
+            tar -xzf "${archives[$i]}" -C "$RUNNER_TEMP/context/linux_${architectures[$i]}" lorvikd
           done
 
       - name: Build and push the image for both architectures
@@ -105,10 +107,11 @@ jobs:
         env:
           VERSION: ${{ steps.release.outputs.version }}
         run: |
-          for arch in amd64 arm64; do
+          tags=()
+          for arch in $ARCHITECTURES; do
             docker build --platform "linux/$arch" --build-arg BINARY=released \
               --tag "$IMAGE:$VERSION-$arch" --file Dockerfile "$RUNNER_TEMP/context"
             docker push "$IMAGE:$VERSION-$arch"
+            tags+=("$IMAGE:$VERSION-$arch")
           done
-          docker buildx imagetools create --tag "$IMAGE:$VERSION" \
-            "$IMAGE:$VERSION-amd64" "$IMAGE:$VERSION-arm64"
+          docker buildx imagetools create --tag "$IMAGE:$VERSION" "${tags[@]}"
