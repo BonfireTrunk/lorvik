@@ -16,11 +16,16 @@ const pageRequestBytes = 3 << 20
 // saveCardPage stores html as the page of a card, or removes the page when
 // html is empty.
 func saveCardPage(ctx context.Context, tx Store, id domain.ID, html string) error {
+	return saveCardPageText(ctx, tx, id, html, domain.PageText(html))
+}
+
+// saveCardPageText is saveCardPage with the page's text already extracted.
+func saveCardPageText(ctx context.Context, tx Store, id domain.ID, html, text string) error {
 	var err error
 	if html == "" {
 		err = tx.DeleteCardPage(ctx, id)
 	} else {
-		err = tx.PutCardPage(ctx, id, html, domain.PageText(html))
+		err = tx.PutCardPage(ctx, id, html, text)
 	}
 	if err != nil {
 		return fmt.Errorf("save card page: %w", err)

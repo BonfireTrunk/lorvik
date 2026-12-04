@@ -5,6 +5,7 @@ package query
 
 import (
 	"cmp"
+	"strings"
 	"time"
 
 	"github.com/BonfireTrunk/lorvik/internal/domain"
@@ -383,3 +384,9 @@ type MapGroupLinkCursor struct {
 	From, To MapGroupRef
 	Kind     domain.CardLinkKind
 }
+
+// SearchText is the full-text query as every list and search uses it: blank
+// text is no query. The service normalises a request's text with it before it
+// picks the filter, the snapshot and the cursor, and the store applies it
+// again to what it is given.
+func SearchText(s string) string { return strings.TrimSpace(s) }

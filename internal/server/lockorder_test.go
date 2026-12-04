@@ -62,3 +62,25 @@ func TestAnAnswerLocksTheQuestionBeforeTheCardsItBlocksInOrder(t *testing.T) {
 		t.Errorf("answer locked %v, want the question and then the cards it blocks by id: %v", got, want)
 	}
 }
+
+func TestAConflictAfterTheLastMoveNamesTheCardsVersion(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	from, to := e.story("from"), e.story("to")
+	child := e.child(from.Number, "c")
+	childID, toID := e.idOf(child.Number), e.idOf(to.Number)
+	// The fake store runs a transaction once, so this is the last attempt: the
+	// card moves between the first read and its lock.
+	e.fs.mu.Lock()
+	e.fs.beforeLock = func(id domain.ID) {
+		if id == childID {
+			e.fs.cards[id].ParentID, e.fs.cards[id].Version = &toID, child.Version+5
+		}
+	}
+	e.fs.mu.Unlock()
+
+	p := call[problemError](e, agentSecret, http.MethodPost, cardPathOf(child.Number, "/claim"), apitypes.ClaimCard{}, http.StatusConflict)
+	if p.CurrentVersion != child.Version+5 {
+		t.Errorf("conflict names version %d, want the locked card's %d", p.CurrentVersion, child.Version+5)
+	}
+}

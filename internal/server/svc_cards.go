@@ -36,7 +36,7 @@ func parentRules(childKind domain.CardKind, parent domain.Card) error {
 
 // buildCard turns a create request into a validated domain card. When the
 // request supersedes a decision it also returns that decision.
-func (s *Service) buildCard(ctx context.Context, tx Store, p Principal, proj domain.Project, in apitypes.CreateCard, id domain.ID) (domain.Card, *domain.Card, error) {
+func (s *Service) buildCard(ctx context.Context, tx Store, p Principal, proj domain.Project, in apitypes.CreateCard, id domain.ID, parent, pred *domain.Card) (domain.Card, *domain.Card, error) {
 	var errs []error
 	kind := domain.KindTask
 	if in.Kind != "" {
@@ -95,10 +95,9 @@ func (s *Service) buildCard(ctx context.Context, tx Store, p Principal, proj dom
 	}
 	var structural error
 	if in.Parent != nil {
-		parent, err := refCard(ctx, tx, proj.ID, *in.Parent, "parent")
-		if err != nil {
-			errs = append(errs, err)
-		} else if structural = parentRules(kind, parent); structural == nil {
+		if parent == nil {
+			errs = append(errs, invalidField("parent", fmt.Sprintf("no card #%d in this project", *in.Parent)))
+		} else if structural = parentRules(kind, *parent); structural == nil {
 			c.ParentID = &parent.ID
 		}
 	}
@@ -112,7 +111,7 @@ func (s *Service) buildCard(ctx context.Context, tx Store, p Principal, proj dom
 	}
 	var old *domain.Card
 	if in.Supersedes != nil {
-		o, err := s.supersedable(ctx, tx, kind, proj, *in.Supersedes)
+		o, err := s.supersedable(ctx, tx, kind, *in.Supersedes, pred)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -130,14 +129,14 @@ func (s *Service) buildCard(ctx context.Context, tx Store, p Principal, proj dom
 
 // supersedable resolves the decision a new decision replaces: an accepted
 // decision of the same project that has no accepted successor yet.
-func (s *Service) supersedable(ctx context.Context, tx Store, kind domain.CardKind, proj domain.Project, number int64) (*domain.Card, error) {
+func (s *Service) supersedable(ctx context.Context, tx Store, kind domain.CardKind, number int64, locked *domain.Card) (*domain.Card, error) {
 	if kind != domain.KindDecision {
 		return nil, invalidField("supersedes", "only a decision supersedes another")
 	}
-	old, err := refCard(ctx, tx, proj.ID, number, "supersedes")
-	if err != nil {
-		return nil, err
+	if locked == nil {
+		return nil, invalidField("supersedes", fmt.Sprintf("no card #%d in this project", number))
 	}
+	old := *locked
 	if old.Kind != domain.KindDecision || old.Status != domain.StatusDone {
 		return nil, invalidField("supersedes", fmt.Sprintf("#%d is not an accepted decision; only an accepted decision is superseded", number))
 	}
@@ -207,11 +206,18 @@ func (s *Service) CreateCard(ctx context.Context, slug string, in apitypes.Creat
 		if perr != nil {
 			return perr
 		}
+		// The story is resolved and locked once, then validated as locked; the
+		// decision this one replaces is locked before it is checked and before
+		// the acceptance time is taken.
+		var parent, pred *domain.Card
 		if in.Parent != nil {
-			if story, serr := tx.GetCardByNumber(ctx, proj.ID, *in.Parent); serr == nil {
-				if _, lerr := lockCards(ctx, tx, story.ID); lerr != nil {
-					return lerr
-				}
+			if parent, err = lockByNumber(ctx, tx, proj.ID, *in.Parent); err != nil {
+				return err
+			}
+		}
+		if in.Supersedes != nil {
+			if pred, err = lockByNumber(ctx, tx, proj.ID, *in.Supersedes); err != nil {
+				return err
 			}
 		}
 		id := s.ids.New()
@@ -242,7 +248,7 @@ func (s *Service) CreateCard(ctx context.Context, slug string, in apitypes.Creat
 				return err
 			}
 		}
-		c, old, berr := s.buildCard(ctx, tx, p, proj, in, id)
+		c, old, berr := s.buildCard(ctx, tx, p, proj, in, id, parent, pred)
 		if berr != nil {
 			return berr
 		}
@@ -260,11 +266,6 @@ func (s *Service) CreateCard(ctx context.Context, slug string, in apitypes.Creat
 		}
 		if lerr := lockTargets(ctx, tx, targets); lerr != nil {
 			return lerr
-		}
-		if old != nil {
-			if _, lerr := lockCards(ctx, tx, old.ID); lerr != nil {
-				return lerr
-			}
 		}
 		created, cerr := tx.CreateCard(ctx, c)
 		if cerr != nil {
@@ -505,6 +506,9 @@ func (s *Service) cardFilters(ctx context.Context, p Principal, f *query.CardFil
 
 // ListCards returns one page of briefs in board order.
 func (s *Service) ListCards(ctx context.Context, slug string, in CardFilterQuery, sortName string, desc bool) (apitypes.CardList, error) {
+	// A blank q is no query; it is decided here once, for the filter, the
+	// snapshot and the cursor alike.
+	in.Query = query.SearchText(in.Query)
 	p, err := s.principal(ctx)
 	if err != nil {
 		return apitypes.CardList{}, err
@@ -573,6 +577,9 @@ const (
 // ListAllCards lists cards across the projects the caller can see, newest
 // first, with the project slug on every row.
 func (s *Service) ListAllCards(ctx context.Context, project string, in CardFilterQuery) (apitypes.CardList, error) {
+	// A blank q is no query; it is decided here once, for the filter, the
+	// snapshot and the cursor alike.
+	in.Query = query.SearchText(in.Query)
 	p, err := s.principal(ctx)
 	if err != nil {
 		return apitypes.CardList{}, err
@@ -958,9 +965,18 @@ func (s *Service) UpdateCard(ctx context.Context, slug string, number int64, in 
 	if err != nil {
 		return apitypes.Card{}, err
 	}
+	// What only the request decides is prepared before the transaction, which
+	// holds the story's lock: the page is validated and its text extracted here.
+	var pageErr error
+	var pageText string
+	if in.Page != nil {
+		if pageErr = domain.ValidatePage(*in.Page); pageErr == nil && *in.Page != "" {
+			pageText = domain.PageText(*in.Page)
+		}
+	}
 	var out domain.Card
 	err = s.store.WithTx(ctx, func(tx Store) error {
-		proj, a, c, lerr := s.loadCardLocked(ctx, tx, p, slug, number, in.Parent)
+		proj, a, c, dest, lerr := s.loadCardMoving(ctx, tx, p, slug, number, in.Parent)
 		if lerr != nil {
 			return lerr
 		}
@@ -970,31 +986,27 @@ func (s *Service) UpdateCard(ctx context.Context, slug string, number int64, in 
 		if verr := versionCheck(c.Version, in.Version, fmt.Sprintf("card #%d", c.Number)); verr != nil {
 			return verr
 		}
-		if same, serr := s.pageOnlyUnchanged(ctx, tx, c, in); serr != nil {
-			return serr
-		} else if same {
-			out = c
-			return nil
+		// The stored page is read once. Setting the page a card already has,
+		// and nothing else, writes nothing.
+		pageChanged := false
+		if in.Page != nil && pageErr == nil {
+			old, perr := currentCardPage(ctx, tx, c)
+			if perr != nil {
+				return perr
+			}
+			if pageChanged = old != *in.Page; !pageChanged && in.Title == nil && in.Body == nil && textOnly(in) {
+				out = c
+				return nil
+			}
 		}
 		prev := c
-		changed, aerr := s.applyCardEdit(ctx, tx, p, proj, &c, in)
+		changed, aerr := s.applyCardEdit(ctx, tx, p, proj, &c, in, dest)
 		if aerr != nil {
 			return aerr
 		}
-		pageChanged := false
-		var pageErr error
-		if in.Page != nil {
-			pageErr = domain.ValidatePage(*in.Page)
-			if pageErr == nil {
-				old, perr := currentCardPage(ctx, tx, prev)
-				if perr != nil {
-					return perr
-				}
-				if pageChanged = old != *in.Page; pageChanged {
-					c.PageBytes = len(*in.Page)
-					changed = append(changed, "page")
-				}
-			}
+		if pageChanged {
+			c.PageBytes = len(*in.Page)
+			changed = append(changed, "page")
 		}
 		if verr := errors.Join(c.Validate(), pageErr); verr != nil {
 			return verr
@@ -1014,7 +1026,7 @@ func (s *Service) UpdateCard(ctx context.Context, slug string, number int64, in 
 		}
 		out = updated
 		if pageChanged {
-			if perr := saveCardPage(ctx, tx, out.ID, *in.Page); perr != nil {
+			if perr := saveCardPageText(ctx, tx, out.ID, *in.Page, pageText); perr != nil {
 				return perr
 			}
 		}
@@ -1032,21 +1044,8 @@ func (s *Service) UpdateCard(ctx context.Context, slug string, number int64, in 
 	return s.lookup(s.store, p).card(ctx, out)
 }
 
-// pageOnlyUnchanged reports whether the edit supplies only the page the card
-// already has: it changes nothing, so it writes nothing.
-func (s *Service) pageOnlyUnchanged(ctx context.Context, tx Store, c domain.Card, in apitypes.UpdateCard) (bool, error) {
-	if in.Page == nil || in.Title != nil || in.Body != nil || !textOnly(in) {
-		return false, nil
-	}
-	old, err := currentCardPage(ctx, tx, c)
-	if err != nil {
-		return false, err
-	}
-	return old == *in.Page, nil
-}
-
 // applyCardEdit mutates c from the request and names the fields touched.
-func (s *Service) applyCardEdit(ctx context.Context, tx Store, p Principal, proj domain.Project, c *domain.Card, in apitypes.UpdateCard) ([]string, error) {
+func (s *Service) applyCardEdit(ctx context.Context, tx Store, p Principal, proj domain.Project, c *domain.Card, in apitypes.UpdateCard, dest *domain.Card) ([]string, error) {
 	var changed []string
 	if in.Title != nil {
 		c.Title = strings.TrimSpace(*in.Title)
@@ -1081,7 +1080,7 @@ func (s *Service) applyCardEdit(ctx context.Context, tx Store, p Principal, proj
 		changed = append(changed, "lane")
 	}
 	if in.Parent != nil {
-		if err := s.setParent(ctx, tx, c, *in.Parent); err != nil {
+		if err := s.setParent(ctx, tx, c, *in.Parent, dest); err != nil {
 			return nil, err
 		}
 		changed = append(changed, "parent")
@@ -1094,7 +1093,7 @@ func (s *Service) applyCardEdit(ctx context.Context, tx Store, p Principal, proj
 
 // setParent re-parents c under an open story of its project. number 0 clears
 // the parent. Parents are stories and stories have none, so a cycle cannot form. A card in a closed story stays there: its fold names it.
-func (s *Service) setParent(ctx context.Context, tx Store, c *domain.Card, number int64) error {
+func (s *Service) setParent(ctx context.Context, tx Store, c *domain.Card, number int64, dest *domain.Card) error {
 	if c.ParentID != nil {
 		cur, err := tx.GetCard(ctx, *c.ParentID)
 		if err != nil {
@@ -1111,14 +1110,13 @@ func (s *Service) setParent(ctx context.Context, tx Store, c *domain.Card, numbe
 		c.ParentID = nil
 		return nil
 	}
-	parent, err := refCard(ctx, tx, c.ProjectID, number, "parent")
-	if err != nil {
+	if dest == nil {
+		return invalidField("parent", fmt.Sprintf("no card #%d in this project", number))
+	}
+	if err := parentRules(c.Kind, *dest); err != nil {
 		return err
 	}
-	if err := parentRules(c.Kind, parent); err != nil {
-		return err
-	}
-	c.ParentID = &parent.ID
+	c.ParentID = &dest.ID
 	return nil
 }
 

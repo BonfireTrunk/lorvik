@@ -3,6 +3,8 @@
 package lorvikd
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
@@ -56,7 +58,10 @@ func TestARenewalDoesNotRestoreAClaimThatWasReleasedAndTaken(t *testing.T) {
 	})
 	h.settle(takeover)
 	close(g.release)
-	_ = h.wait(renew) // renewing first or finding the claim gone are both fine
+	// Renewing first, or finding that the claim is gone, are the two outcomes.
+	if err := h.wait(renew); err != nil && !errors.Is(err, domain.ErrNotClaimant) {
+		t.Errorf("renewal failed with %v, want it to succeed or find the claim gone", err)
+	}
 	h.mustWait(takeover)
 
 	cl, err := testStore.GetClaim(t.Context(), h.card(task.Number).ID)
@@ -81,7 +86,10 @@ func TestAStoryDoesNotCloseWhileAnOpenCardIsAddedToIt(t *testing.T) {
 	})
 	h.settle(attach)
 	close(g.release)
-	_ = h.wait(attach) // refused once the story closed, or applied before it
+	// The attachment is applied before the story closes, or refused because it closed.
+	if err := h.wait(attach); err != nil && !strings.Contains(err.Error(), "closed") {
+		t.Errorf("attaching failed with %v, want it to succeed or be refused as the story being closed", err)
+	}
 	h.mustWait(closer)
 
 	s, c := h.card(story.Number), h.card(task.Number)

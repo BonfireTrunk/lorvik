@@ -15,6 +15,7 @@ import (
 const (
 	pgUniqueViolation = "23505"
 	pgFKViolation     = "23503"
+	pgDeadlock        = "40P01"
 )
 
 // constraintFields names, for the unique constraints whose violation a person

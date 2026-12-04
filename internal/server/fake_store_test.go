@@ -27,6 +27,8 @@ type fakeStore struct {
 	mu sync.Mutex
 	// lockLog is the card ids LockCard was asked for, in order.
 	lockLog []domain.ID
+	// beforeLock, when set, runs as LockCard starts, with mu held.
+	beforeLock func(domain.ID)
 	// countCardsCalls is how often CountCards ran.
 	countCardsCalls int
 
@@ -952,6 +954,9 @@ func (f *fakeStore) GetCard(_ context.Context, id domain.ID) (domain.Card, error
 func (f *fakeStore) LockCard(ctx context.Context, id domain.ID) (domain.Card, error) {
 	f.mu.Lock()
 	f.lockLog = append(f.lockLog, id)
+	if f.beforeLock != nil {
+		f.beforeLock(id)
+	}
 	f.mu.Unlock()
 	return f.GetCard(ctx, id)
 }

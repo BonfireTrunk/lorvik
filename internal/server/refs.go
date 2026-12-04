@@ -69,14 +69,18 @@ func (s *Service) resolveRefs(ctx context.Context, tx Store, orgID domain.ID, sr
 				n, err = tx.GetNote(ctx, r.ID)
 				org = n.OrgID
 			}
-			if errors.Is(err, domain.ErrNotFound) || (err == nil && org != orgID) {
-				continue
-			}
-			if err != nil {
+			missed := errors.Is(err, domain.ErrNotFound) || (err == nil && org != orgID)
+			if err != nil && !missed {
 				return nil, err
 			}
-			add(r.Type, r.ID)
-			continue
+			if !missed {
+				add(r.Type, r.ID)
+				continue
+			}
+			if r.Key == "" {
+				continue
+			}
+			// A numeric note slug: no note has that id, so look it up as a slug.
 		}
 		// Candidates in order: an explicit project prefix alone, otherwise the
 		// source's own project and then the global project.

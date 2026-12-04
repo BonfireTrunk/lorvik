@@ -1433,9 +1433,9 @@ type LockExpiredClaimParams struct {
 	Before time.Time `db:"before"`
 }
 
-// The lock is taken before the card is written, the order every claim path
-// uses (claim row, then card row). Under the lock the expiry is checked
-// again: a claim renewed, released or retaken meanwhile is not returned.
+// The caller has locked the card first (see internal/server/lockorder.go).
+// Under this lock the expiry is checked again: a claim renewed, released or
+// retaken meanwhile is not returned.
 func (q *Queries) LockExpiredClaim(ctx context.Context, arg LockExpiredClaimParams) (Claim, error) {
 	row := q.db.QueryRow(ctx, lockExpiredClaim, arg.CardID, arg.Before)
 	var i Claim

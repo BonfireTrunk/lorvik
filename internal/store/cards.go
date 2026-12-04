@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -219,7 +218,7 @@ func (s *Store) ListCards(ctx context.Context, projectID domain.ID, f query.Card
 // relevance when the filter carries a query, else in the keyset's order.
 func (s *Store) listCardRows(ctx context.Context, op string, q *filter, f query.CardFilter, ks keyset[sqlcgen.Card], cursor pgx.NamedArgs) ([]domain.Card, int, error) {
 	cardFilter(q, f)
-	if query := strings.TrimSpace(f.Query); query != "" {
+	if query := query.SearchText(f.Query); query != "" {
 		q.add(cardMatch, "query", query)
 		var after pgx.NamedArgs
 		if f.Cursor != nil {

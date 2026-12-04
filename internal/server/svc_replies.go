@@ -1,8 +1,10 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
 	"github.com/BonfireTrunk/lorvik/internal/domain"
@@ -60,6 +62,14 @@ func (s *Service) MarkRepliesSeen(ctx context.Context, slug string) error {
 			if err != nil {
 				return fmt.Errorf("list replies: %w", err)
 			}
+			if remaining == 0 || len(rs) == 0 {
+				before = 0
+			} else {
+				before = rs[len(rs)-1].Comment.ID
+			}
+			// Each page is written by ascending card id, so two requests that mark
+			// the same cards take their read rows in the same order.
+			slices.SortFunc(rs, func(a, b domain.Reply) int { return cmp.Compare(a.Comment.CardID, b.Comment.CardID) })
 			for _, r := range rs {
 				// The newest comment the read listed, not a fresh id: a comment
 				// still uncommitted here must stay unseen.
@@ -67,10 +77,9 @@ func (s *Service) MarkRepliesSeen(ctx context.Context, slug string) error {
 					return fmt.Errorf("mark card %s seen: %w", r.Comment.CardID, err)
 				}
 			}
-			if remaining == 0 || len(rs) == 0 {
+			if before == 0 {
 				return nil
 			}
-			before = rs[len(rs)-1].Comment.ID
 		}
 	})
 }
