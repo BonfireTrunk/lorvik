@@ -10,7 +10,8 @@ interface PagedListOptions {
 
 /**
  * A keyset-paged list. `fetchPage` gets the page size and the cursor (unset for
- * the first page); `load()` replaces the list, `load(true)` appends the next page.
+ * the first page); `load()` replaces the list, `load(true)` appends the next page,
+ * and `reload()` rereads every page already shown.
  */
 export function usePagedList<T>(fetchPage: (limit: number, cursor?: string) => Promise<Page<T>>, options: PagedListOptions = {}) {
   const items = ref<T[]>([]) as Ref<T[]>
@@ -23,13 +24,28 @@ export function usePagedList<T>(fetchPage: (limit: number, cursor?: string) => P
   // A page answered after a newer load started belongs to a list no longer shown.
   let latest = 0
 
-  async function load(more = false): Promise<void> {
+  function load(more = false): Promise<void> {
+    return read(more ? items.value : [], more ? next.value : undefined)
+  }
+
+  function reload(): Promise<void> {
+    return read([], undefined, items.value.length)
+  }
+
+  // Reads the page at `cursor` after the rows in `before`, and further pages until `atLeast` rows are there.
+  async function read(before: T[], cursor?: string, atLeast = 0): Promise<void> {
     const mine = ++latest
     loading.value = true
     try {
-      const page = await fetchPage(PAGE, more ? next.value : undefined)
-      if (mine !== latest) return
-      items.value = more ? [...items.value, ...page.items] : page.items
+      let rows = before
+      let page: Page<T>
+      do {
+        page = await fetchPage(PAGE, cursor)
+        if (mine !== latest) return
+        rows = [...rows, ...page.items]
+        cursor = page.next
+      } while (rows.length < atLeast && cursor && page.remaining > 0)
+      items.value = rows
       next.value = page.next ?? ''
       remaining.value = page.remaining
       error.value = null
@@ -43,5 +59,5 @@ export function usePagedList<T>(fetchPage: (limit: number, cursor?: string) => P
   if (options.autoLoad) onMounted(() => void load())
   if (options.source) watch(options.source, () => void load())
 
-  return { items, remaining, loading, error, hasMore, load }
+  return { items, remaining, loading, error, hasMore, load, reload }
 }

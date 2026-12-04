@@ -65,6 +65,7 @@ const {
   error: unfoldedError,
   hasMore: unfoldedHasMore,
   load: loadUnfolded,
+  reload: reloadUnfolded,
 } = usePagedList((limit, cursor) => {
   const slug = scope.value === 'project' ? projects.current : ''
   return slug ? api.unfolded(slug, limit, cursor) : Promise.resolve({ items: [], remaining: 0 })
@@ -76,26 +77,32 @@ const allPicked = computed({
   set: (on: boolean) => (picked.value = on ? unfolded.value.map((c) => c.number) : []),
 })
 
-// The unfolded list carries no version, so each card is read first.
+// The unfolded list carries no version, so each card is read first. A folded card leaves the list at once, so a retry
+// after a failure starts at the one that failed. Numbers repeat across projects: after a switch the rows are another's.
 async function foldPicked(): Promise<void> {
   const slug = projects.current
   const f = foldBody(foldFields.value)
   if (!f) return
-  await run(async () => {
+  const here = (): boolean => projects.current === slug && scope.value === 'project'
+  const ok = await run(async () => {
     for (const n of chosen.value) {
       const full = await api.card(slug, n)
       await api.foldCard(slug, n, { version: full.version, ...f })
+      if (!here()) continue
+      unfolded.value = unfolded.value.filter((c) => c.number !== n)
+      picked.value = picked.value.filter((p) => p !== n)
     }
-    picked.value = []
-    resetFold()
   })
-  await loadUnfolded()
+  if (!here()) return
+  if (ok) resetFold()
+  await reloadUnfolded()
 }
 
 onMounted(() => void loadUnfolded())
 watch([scope, () => projects.current], () => {
   picked.value = []
   resetFold()
+  unfolded.value = []
   void loadUnfolded()
 })
 useEventRefresh({
@@ -104,7 +111,7 @@ useEventRefresh({
   match: (e) => e.type.startsWith('card.'),
   reload: () => {
     void load()
-    void loadUnfolded()
+    void reloadUnfolded()
   },
   delay: 400,
 })
@@ -152,15 +159,17 @@ useEventRefresh({
       <p class="meta">Finished cards with no story and no fold. Tick the ones that belong to the same requirements document, or that changed none, and fold them together.</p>
       <ErrorBanner :error="unfoldedError" :retry="loadUnfolded" />
       <ErrorBanner :error="foldError" />
-      <LoadState :loading="false" :empty="!unfolded.length && !unfoldedError" empty-text="Nothing waiting to be folded." />
+      <LoadState :loading="unfoldedLoading && !unfolded.length" :empty="!unfolded.length && !unfoldedError" empty-text="Nothing waiting to be folded." />
       <form v-if="unfolded.length && canIn(projects.current, 'member')" class="flex flex-wrap items-end gap-x-4 gap-y-2 px-1 py-2" @submit.prevent="foldPicked">
-        <label class="flex h-8 items-center gap-3 text-sm"><input v-model="allPicked" type="checkbox" /> All shown</label>
-        <FoldFields v-model="foldFields" id-prefix="unfolded" inline />
+        <fieldset class="contents" :disabled="busy">
+          <label class="flex h-8 items-center gap-3 text-sm"><input v-model="allPicked" type="checkbox" :indeterminate="chosen.length > 0 && !allPicked" /> All shown</label>
+          <FoldFields v-model="foldFields" id-prefix="unfolded" inline />
+        </fieldset>
         <button type="submit" class="btn" :disabled="busy || !chosen.length || !foldBody(foldFields)">Fold {{ chosen.length || '' }} {{ chosen.length === 1 ? 'card' : 'cards' }}</button>
       </form>
       <ul v-if="unfolded.length" class="list">
         <li v-for="c in unfolded" :key="c.id" class="list-row">
-          <input v-if="canIn(projects.current, 'member')" v-model="picked" type="checkbox" class="self-center" :value="c.number" :aria-label="`Select #${c.number}`" />
+          <input v-if="canIn(projects.current, 'member')" v-model="picked" type="checkbox" class="self-center" :value="c.number" :disabled="busy" :aria-label="`Select #${c.number}`" />
           <span class="ident w-10 shrink-0">#{{ c.number }}</span>
           <router-link class="lnk min-w-0 flex-1 basis-48 truncate font-medium" :to="{ name: 'card', params: { slug: projects.current, number: c.number } }">{{ c.title }}</router-link>
           <TimeAgo v-if="c.closed_at" class="meta shrink-0" :at="c.closed_at" />

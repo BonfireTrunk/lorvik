@@ -101,7 +101,7 @@ const chatGrant = (a: Agent, label: string, slug: string): SessionGrant | undefi
 
 // A grant with an end is a chat on duty.
 const dutiesOf = (a: Agent, label: string): SessionGrant[] =>
-  (a.sessions?.find((s) => s.label === label)?.grants ?? []).filter((g) => g.ends_at && !globalSlugs.value.has(g.project))
+  (a.sessions?.find((s) => s.label === label)?.grants ?? []).filter((g) => g.ends_at)
 
 const pending = computed(() => (isAdmin.value ? members.value.filter((m) => m.status === 'pending') : []))
 const requested = computed(() => pending.value.filter((m) => !m.granted_by))
@@ -160,7 +160,7 @@ async function load(): Promise<void> {
     // The list omits roles; the detail endpoint carries the org role and project bindings. A revoked agent the caller
     // cannot manage is not shown, so it is not fetched.
     const shown = a.filter((x) => x.status !== 'revoked' || canManage(x))
-    agents.value = await Promise.all(shown.map((x) => api.agent(x.id).catch(() => x)))
+    agents.value = (await Promise.all(shown.map((x) => api.agent(x.id).catch(() => x)))).map(withChangedChats)
     tokens.value = t
     error.value = null
   } catch (e) {
@@ -238,10 +238,10 @@ const setBindingRights = (a: Agent, slug: string, rights: AgentRight[]) => act((
 const setChatRights = (a: Agent, label: string, slug: string, rights: AgentRight[]) =>
   act(async () => {
     const g = chatGrant(a, label, slug)
+    keepInPlace(a, label)
     await (rights.length
       ? api.putAgentSessionGrant(a.id, label, slug, rights, { ends_at: g?.ends_at, instructions: g?.instructions })
       : api.deleteAgentSessionGrant(a.id, label, slug))
-    chatChanged[dutyKey(a, label)] = true
   })
 
 // Where a chat can be put on duty: the agent's project access, and with an org membership every shared project.
@@ -252,21 +252,33 @@ function dutyProjects(a: Agent): string[] {
 
 const dutyOpen = reactive<Record<string, boolean>>({})
 const editOpen = reactive<Record<string, boolean>>({})
-// Chats whose rights were changed on this visit: they stay in view, so taking the last right back does not move the row into the fold mid-edit.
-const chatChanged = reactive<Record<string, boolean>>({})
+// Chats whose rights were changed on this visit. Each stays where it was, so its row does not move under the person
+// editing it; the server stops listing a chat that loses its last right, so the row itself is kept too.
+const chatChanged = reactive<Record<string, { agent: string; old: boolean; session: AgentSession }>>({})
+
+function keepInPlace(a: Agent, label: string): void {
+  const session = a.sessions?.find((s) => s.label === label)
+  if (session) chatChanged[dutyKey(a, label)] ??= { agent: a.id, old: isOldChat(a, session), session: { ...session, grants: [] } }
+}
+
+function withChangedChats(a: Agent): Agent {
+  const gone = Object.values(chatChanged).filter((c) => c.agent === a.id && !a.sessions?.some((s) => s.label === c.session.label))
+  return gone.length ? { ...a, sessions: [...(a.sessions ?? []), ...gone.map((c) => c.session)] } : a
+}
 
 const CHATS_HELP =
   "A chat's grant also covers its subagents (labels ending -c<n>). lorvik status shows a chat's label."
 const OLD_CHAT_MS = 24 * 3600 * 1000
 
 // In view: chats seen in the last day and chats with rights of their own, however old. The rest goes in a fold.
+function isOldChat(a: Agent, s: AgentSession): boolean {
+  const changed = chatChanged[dutyKey(a, s.label)]
+  if (changed) return changed.old
+  return (!s.last_seen_at || Date.parse(s.last_seen_at) < Date.now() - OLD_CHAT_MS) && !s.grants?.some((g) => g.rights?.length)
+}
+
 function chatGroups(a: Agent): { old: boolean; items: AgentSession[] }[] {
-  const cut = Date.now() - OLD_CHAT_MS
-  const isOld = (s: AgentSession): boolean =>
-    (!s.last_seen_at || Date.parse(s.last_seen_at) < cut) &&
-    !chatExtras(s).length &&
-    !dutiesOf(a, s.label).length &&
-    !chatChanged[dutyKey(a, s.label)]
+  const isOld = (s: AgentSession): boolean => isOldChat(a, s)
   const sessions = a.sessions ?? []
   return [
     { old: false, items: sessions.filter((s) => !isOld(s)) },
@@ -277,7 +289,7 @@ function chatGroups(a: Agent): { old: boolean; items: AgentSession[] }[] {
 // "+ answer in lorvik" for each project where the chat holds rights of its own beyond a duty.
 function chatExtras(s: AgentSession): string[] {
   return (s.grants ?? [])
-    .filter((g) => g.rights?.length && !g.ends_at && !globalSlugs.value.has(g.project) && g.project !== 'global')
+    .filter((g) => g.rights?.length && !g.ends_at)
     .map((g) => `+ ${rightsInWords(g.rights)} in ${g.project}`)
 }
 const dutyKey = (a: Agent, label: string): string => `${a.id}/${label}`

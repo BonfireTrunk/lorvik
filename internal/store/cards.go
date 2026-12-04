@@ -266,12 +266,12 @@ var unfoldedKeyset = keyset[sqlcgen.Card]{
 }
 
 // ListUnfolded returns one page of the project's done cards that have no
-// parent and no fold mark, newest closed first. Questions are left out: their
-// answer stays on the card.
+// parent and no fold mark, newest closed first. Answered questions are left
+// out: the answer stays on the card.
 func (s *Store) ListUnfolded(ctx context.Context, projectID domain.ID, page query.Page, cur *query.UnfoldedCursor) ([]domain.Card, int, error) {
 	const op = "list unfolded cards"
 	q := newFilter()
-	q.add("c.project_id = @project_id AND c.status = @done AND c.parent_id IS NULL AND c.folded_at IS NULL AND c.kind <> @question",
+	q.add("c.project_id = @project_id AND c.status = @done AND c.parent_id IS NULL AND c.folded_at IS NULL AND (c.kind <> @question OR c.answered_at IS NULL)",
 		"project_id", int64(projectID), "done", int16(domain.StatusDone), "question", int16(domain.KindQuestion))
 	var cursor pgx.NamedArgs
 	if cur != nil {

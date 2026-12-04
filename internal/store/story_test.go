@@ -40,7 +40,7 @@ func TestFoldAndAcceptanceSurviveAnUpdateRoundTrip(t *testing.T) {
 	}
 }
 
-func TestListUnfoldedOrdersByClosedAtAndSkipsFoldedChildrenAndQuestions(t *testing.T) {
+func TestListUnfoldedOrdersByClosedAtAndSkipsFoldedChildrenAndAnsweredQuestions(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
 	done := func(h int, mut func(*domain.Card)) domain.Card {
@@ -63,7 +63,11 @@ func TestListUnfoldedOrdersByClosedAtAndSkipsFoldedChildrenAndQuestions(t *testi
 	}
 	story := e.card(t, func(c *domain.Card) { c.Kind = domain.KindStory; c.Status = domain.StatusBacklog })
 	done(5, func(c *domain.Card) { c.ParentID = &story.ID })
-	done(7, func(c *domain.Card) { c.Kind = domain.KindQuestion; c.Question = &domain.Question{} })
+	unanswered := done(7, func(c *domain.Card) { c.Kind = domain.KindQuestion; c.Question = &domain.Question{} })
+	done(8, func(c *domain.Card) {
+		c.Kind = domain.KindQuestion
+		c.Question = &domain.Question{Answer: "yes", AnsweredBy: &e.agent, AnsweredAt: new(at(8))}
+	})
 	e.card(t, nil)
 	e.card(t, func(c *domain.Card) {
 		c.Status = domain.StatusDropped
@@ -71,15 +75,15 @@ func TestListUnfoldedOrdersByClosedAtAndSkipsFoldedChildrenAndQuestions(t *testi
 		c.ClosedAt = new(at(6))
 	})
 
-	want := []int64{newer.Number, tie2.Number, tie1.Number, old.Number}
-	p1, remaining, err := e.st.ListUnfolded(ctx, e.project.ID, query.Page{Limit: 2}, nil)
-	if err != nil || !slices.Equal(numbers(p1), want[:2]) || remaining != 2 {
-		t.Fatalf("page 1 = %v remaining %d, %v; want %v 2", numbers(p1), remaining, err, want[:2])
+	want := []int64{unanswered.Number, newer.Number, tie2.Number, tie1.Number, old.Number}
+	p1, remaining, err := e.st.ListUnfolded(ctx, e.project.ID, query.Page{Limit: 3}, nil)
+	if err != nil || !slices.Equal(numbers(p1), want[:3]) || remaining != 2 {
+		t.Fatalf("page 1 = %v remaining %d, %v; want %v 2", numbers(p1), remaining, err, want[:3])
 	}
-	last := p1[1]
+	last := p1[2]
 	p2, remaining, err := e.st.ListUnfolded(ctx, e.project.ID, query.Page{Limit: 2}, &query.UnfoldedCursor{ClosedAt: *last.ClosedAt, ID: last.ID})
-	if err != nil || !slices.Equal(numbers(p2), want[2:]) || remaining != 0 {
-		t.Errorf("page 2 = %v remaining %d, %v; want %v 0", numbers(p2), remaining, err, want[2:])
+	if err != nil || !slices.Equal(numbers(p2), want[3:]) || remaining != 0 {
+		t.Errorf("page 2 = %v remaining %d, %v; want %v 0", numbers(p2), remaining, err, want[3:])
 	}
 }
 

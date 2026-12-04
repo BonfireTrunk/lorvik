@@ -34,7 +34,7 @@ The repo decides, in its agent instructions (`AGENTS.md` or the like): the fast 
 5. Project policy: `lorvik status` shows `concurrency parallel` or `concurrency serial` on its visibility line; read it before any fan-out. Only a human changes it (`lorvik project set <slug> --concurrency parallel|serial`).
 6. `lorvik session`: prints this chat's label; when it says to pass `--session`, add it to every call in this chat. If it says `name none found`, run `lorvik session name "<name>"` whenever the human names or renames this chat; never make one up.
 7. No project binding: ask the human before `lorvik init`. A 403 or 404 on a project you expect means the agent is unbound: tell the human. Exit 5 `waiting for <owner> to allow ...`: tell the human; retry once allowed.
-8. `lorvik fold` lists done cards left unfolded; fold each with `lorvik fold N --into <the requirements document that describes it>` or `--no-contract-change`. None is left unfolded: an unfolded card reads as unfinished work.
+8. `lorvik fold` lists done cards left unfolded; fold each with `lorvik fold N --into <the requirements document that describes it>` or `--no-contract-change`. Leave none on that list: it reads as unfinished work.
 
 ## 2. Start a story
 
