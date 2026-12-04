@@ -44,7 +44,7 @@ const FOCUS_AFTER_MOVE_MS = 350
 
 const f = useMapFilters()
 const data = useMapData(() => props.slug, () => f.filters.value)
-const panel = useCardPanel(props.slug)
+const panel = useCardPanel(() => props.slug)
 
 const model = computed(() => buildGraph(data.source.value, f.filters.value))
 // Only boxes the viewer opened can be collapsed; a map small enough to draw every card has none.

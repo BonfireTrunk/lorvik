@@ -70,7 +70,7 @@ function emptyColumns(): Record<CardStatus, Column> {
   return m
 }
 
-const panel = useCardPanel(props.slug)
+const panel = useCardPanel(() => props.slug)
 const adding = ref(false)
 
 function created(card: Card): void {

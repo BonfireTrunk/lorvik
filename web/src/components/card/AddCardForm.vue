@@ -5,7 +5,7 @@ import { MAX_PAGE, allPages, api } from '../../lib/api'
 import { projects } from '../../lib/projects'
 import { sendOnModEnter } from '../../lib/sendKey'
 import ErrorBanner from '../ErrorBanner.vue'
-import type { Card, CardBrief, CardKind, Priority } from '../../lib/types'
+import type { Card, CardBrief, CardKind, CreateCard, Priority } from '../../lib/types'
 import MarkdownHint from '../MarkdownHint.vue'
 
 // pickProject adds a project select (the global project included) for pages
@@ -42,16 +42,31 @@ async function loadStories(): Promise<void> {
 
 watch(targetSlug, () => void loadStories(), { immediate: true })
 
+// One key per logical submission: Add pressed again after a lost answer sends the same card with the same key, so the
+// server makes it once. A changed draft is a new submission.
+let attempt = { draft: '', key: '' }
+
+function keyFor(draft: string): string {
+  if (attempt.draft !== draft) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    attempt = { draft, key: Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('') }
+  }
+  return attempt.key
+}
+
 async function submit(): Promise<void> {
   await run(async () => {
-    const card = await api.createCard(targetSlug.value, {
+    const slug = targetSlug.value
+    const draft: CreateCard = {
       kind: kind.value,
       title: title.value.trim(),
       body: body.value.trim() || undefined,
       parent: canPickParent.value && parent.value ? Number(parent.value) : undefined,
       priority: priority.value,
       status: 'ready',
-    })
+    }
+    const card = await api.createCard(slug, draft, keyFor(JSON.stringify([slug, draft])))
+    attempt = { draft: '', key: '' }
     title.value = ''
     body.value = ''
     parent.value = ''

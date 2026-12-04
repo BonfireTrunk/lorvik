@@ -22,11 +22,14 @@ export function panelQuery(current: LocationQuery, target: string, n: number, pa
 /**
  * The card panel's URL state: `?card=N`, plus `?cardProject=slug` when the card
  * is not in the page's own project. Pages without a project (Stories,
- * Decisions) pass no `pageSlug` and always carry `cardProject`.
+ * Decisions) pass no `pageSlug` and always carry `cardProject`. A page that
+ * stays mounted while its project changes passes a getter, so the default
+ * project is the one the route has now.
  */
-export function useCardPanel(pageSlug?: string): CardPanelState {
+export function useCardPanel(pageSlug?: string | (() => string | undefined)): CardPanelState {
   const route = useRoute()
   const router = useRouter()
+  const page = (): string | undefined => (typeof pageSlug === 'function' ? pageSlug() : pageSlug)
 
   const number = computed(() => {
     const n = Number(route.query.card)
@@ -34,11 +37,11 @@ export function useCardPanel(pageSlug?: string): CardPanelState {
   })
   const slug = computed(() => {
     const p = route.query.cardProject
-    return typeof p === 'string' && p ? p : (pageSlug ?? '')
+    return typeof p === 'string' && p ? p : (page() ?? '')
   })
 
   function open(target: string, n: number): void {
-    void router.push({ query: panelQuery(route.query, target, n, pageSlug) })
+    void router.push({ query: panelQuery(route.query, target, n, page()) })
   }
 
   // Replace, not push: closing must not add an entry that Back would reopen.

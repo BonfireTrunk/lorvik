@@ -15,7 +15,7 @@ const emit = defineEmits<{ close: [] }>()
 
 const route = useRoute()
 const router = useRouter()
-const cardPanel = useCardPanel(props.pageSlug)
+const cardPanel = useCardPanel(() => props.pageSlug)
 
 // Swaps push history, so the previous panel is one Back away. The router keeps
 // the previous location in history.state.back; a card there means Back

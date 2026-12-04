@@ -174,8 +174,9 @@ func (s *Service) RenewLock(ctx context.Context, name string, in apitypes.RenewL
 }
 
 // ReleaseLock deletes a live lock. The holder may release it from any
-// session; a user who may triage may release anyone's with force.
-func (s *Service) ReleaseLock(ctx context.Context, name string, force bool) error {
+// session; a user who may triage may release anyone's with force. A
+// non-empty lockID is a precondition: the lock named must still be that lease.
+func (s *Service) ReleaseLock(ctx context.Context, name string, force bool, lockID string) error {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return err
@@ -191,6 +192,10 @@ func (s *Service) ReleaseLock(ctx context.Context, name string, force bool) erro
 		cur, err := s.liveLock(ctx, tx, p, name)
 		if err != nil {
 			return err
+		}
+		if lockID != "" && cur.ID.String() != lockID {
+			return withHint(fmt.Errorf("%w: lock %q is not the lease you looked at; it changed hands", domain.ErrLockHeld, name),
+				"look at the locks again before releasing one")
 		}
 		forced := false
 		if cur.Holder != p.Actor {

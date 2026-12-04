@@ -252,6 +252,27 @@ func TestReleaseRules(t *testing.T) {
 	}
 }
 
+func TestReleaseNamesTheLeaseItMeans(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.lockUsers()
+	first := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "first"}).created(t)
+	if rec := e.do(agentSecret, http.MethodDelete, "/locks/gen", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("holder releases: %d %s", rec.Code, rec.Body)
+	}
+	second := e.acquire(agent2Secret, "gen", "calm-heron", apitypes.AcquireLock{Purpose: "second"}).created(t)
+	rec := e.do(reviewerSecret, http.MethodDelete, "/locks/gen?force=true&lock="+first.ID, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("release of the first lease while the second is held: %d %s, want 409", rec.Code, rec.Body)
+	}
+	if l := call[apitypes.LockList](e, userSecret, http.MethodGet, "/locks", nil, http.StatusOK).Items; len(l) != 1 || l[0].ID != second.ID {
+		t.Fatalf("locks = %+v, want the second lease untouched", l)
+	}
+	if rec := e.do(reviewerSecret, http.MethodDelete, "/locks/gen?force=true&lock="+second.ID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("release of the lease named: %d %s, want 204", rec.Code, rec.Body)
+	}
+}
+
 func TestInboxCarriesLiveLocksOfTheOrg(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

@@ -120,6 +120,7 @@ interface Options {
   body?: unknown
   query?: Query
   token?: string
+  headers?: Record<string, string>
   /** Told the replacement when the server rotated an explicit token on this call. */
   rotated?: (token: string) => void
 }
@@ -171,7 +172,7 @@ export function readResponseHeaders(res: Response, sent: string | null): void {
 
 async function request<T>(method: string, path: string, opts: Options = {}): Promise<T> {
   const token = opts.token ?? auth.token
-  const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders(token) }
+  const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders(token), ...opts.headers }
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
 
   let res: Response
@@ -260,7 +261,9 @@ export const api = {
     request<Page<CardBrief>>('GET', `/projects/${enc(slug)}/unfolded`, { query: { limit, cursor } }),
   card: (slug: string, n: number) => request<Card>('GET', cardPath(slug, n)),
   cardPage: (slug: string, n: number) => request<HTMLPage>('GET', `${cardPath(slug, n)}/page`),
-  createCard: (slug: string, body: CreateCard) => request<Card>('POST', `/projects/${enc(slug)}/cards`, { body }),
+  /** `key` makes a send that is repeated (after a lost answer) create the card once. */
+  createCard: (slug: string, body: CreateCard, key?: string) =>
+    request<Card>('POST', `/projects/${enc(slug)}/cards`, { body, headers: key ? { 'Idempotency-Key': key } : undefined }),
   updateCard: (slug: string, n: number, body: UpdateCard) => request<Card>('PATCH', cardPath(slug, n), { body }),
   transition: (slug: string, n: number, body: TransitionCard) =>
     request<Card>('POST', `${cardPath(slug, n)}/transition`, { body }),
@@ -302,8 +305,9 @@ export const api = {
   events: (q: EventsQuery) => request<Page<LorvikEvent>>('GET', '/events', { query: { ...q } }),
   liveClaims: (cursor?: string) => request<Page<LiveClaim>>('GET', '/claims', { query: { limit: MAX_PAGE, cursor } }),
   locks: (cursor?: string) => request<Page<Lock>>('GET', '/locks', { query: { limit: MAX_PAGE, cursor } }),
-  releaseLock: (name: string, force: boolean) =>
-    request<void>('DELETE', `/locks/${enc(name)}`, { query: { force: force ? true : undefined } }),
+  /** `id` is the lease the caller means: a lock that has changed hands since is not released. */
+  releaseLock: (name: string, force: boolean, id?: string) =>
+    request<void>('DELETE', `/locks/${enc(name)}`, { query: { force: force ? true : undefined, lock: id } }),
   inbox: (cursor: string, limit = 50) => request<Inbox>('GET', '/inbox', { query: { cursor, limit } }),
 
   /** all=true also lists pending rows (requests and invites), for admins. */

@@ -38,7 +38,7 @@ async function load(): Promise<void> {
 async function release(l: Lock): Promise<void> {
   if (!window.confirm(`Release lock ${l.name}, held by ${actorName(l.holder)}?`)) return
   await run(async () => {
-    await api.releaseLock(l.name, true)
+    await api.releaseLock(l.name, true, l.id)
   })
   await load()
 }
