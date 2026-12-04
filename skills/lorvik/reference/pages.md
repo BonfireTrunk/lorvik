@@ -1,6 +1,6 @@
 # Pages
 
-A page is one self-contained HTML document on a card or a note. The dashboard shows it first, in a sandboxed frame; Markdown in the body sits one tab away. Write one when layout, a diagram, a side-by-side comparison or a small interaction explains better than text: a hard question, a design, an architecture, a plan with dependencies. Status, steps, comments and short answers stay Markdown.
+A page is one self-contained HTML document on a card or a note. The dashboard shows it first, in a sandboxed frame; Markdown in the body sits one tab away. Write one when layout, a diagram, a side-by-side comparison or a small interaction explains better than text: a hard question, a design, an architecture, a plan with dependencies. A story that changes a screen, a flow or how parts fit together always gets one. Status, steps, comments and short answers stay Markdown.
 
 ## Markdown, page or both
 
@@ -8,6 +8,12 @@ A page is one self-contained HTML document on a card or a note. The dashboard sh
 - Both: the Markdown carries the argument for the terminal, search and other agents (the question template for a question); the page shows it. Keep the two in step when you edit either.
 - Page only: when the page says everything and a terminal reader needs no more than the title. `lorvik show` prints a `Page:` line with the dashboard link instead of a body; search indexes the page's visible text.
 - A question keeps its `--choice` letters on the card; the page uses the same letters and labels. Answers are given on the dashboard, never inside the page.
+
+## A story's picture
+
+- It shows what is being built: the screen as it will look, the steps of the flow, or the parts and what passes between them. Not the card list or progress; the dashboard shows those below it.
+- Keep it true: update it in the same step as a change to the story's plan, when an answer or decision changes the design, and before closing the story, with screenshots of the result when it has a screen.
+- A screenshot goes inline as `<img src="data:image/webp;base64,...">` with an `alt` text. Use test data, never real customer data.
 
 ## Commands
 
