@@ -69,7 +69,7 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 		"GET /api/v1/projects/demo/cards/{n}":             gate(reply(200, queueCard())),
 		"POST /api/v1/projects/demo/cards/{n}/transition": gate(reply(200, queueCard())),
 		"POST /api/v1/projects/demo/cards/{n}/comments":   gate(reply(201, apitypes.Comment{ID: "9", Card: 12, Body: "x"})),
-		"POST /api/v1/projects/demo/cards":                gate(reply(201, apitypes.Card{Number: 45, Project: "demo", Kind: "task", Status: "backlog", Title: "Fix login", Priority: "normal"})),
+		"POST /api/v1/projects/demo/cards":                gate(reply(201, apitypes.Card{ID: "5002", Number: 45, Project: "demo", Kind: "task", Status: "backlog", Title: "Fix login", Priority: "normal"})),
 		"GET /api/v1/actors":                              reply(200, apitypes.Actors{}),
 	}))
 	return f
@@ -496,7 +496,8 @@ func TestOutboxOwner(t *testing.T) {
 			h := newQueueHarness(t, "http://localhost:8080")
 			tt.setup(t, h)
 			a := &app{f: h.f}
-			got, ok := a.outboxOwner()
+			who, ok := a.outboxOwner()
+			got := who.Owner
 			want := tt.want
 			if tt.name == "user config" {
 				want = h.owner()
@@ -1381,13 +1382,51 @@ func TestARefusedRedirectIsNotQueued(t *testing.T) {
 	}
 }
 
+// A proxy that redirects a write to a read must not make the replay look
+// successful: the entry stays queued and the command fails.
+func TestReplayedAddThroughAWriteToReadRedirectStaysQueued(t *testing.T) {
+	t.Parallel()
+	srv := serve(t, map[string]http.HandlerFunc{
+		"POST /api/v1/projects/demo/cards": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/api/v1/projects/demo/cards?moved=1", http.StatusFound)
+		},
+		"GET /api/v1/projects/demo/cards": reply(200, apitypes.CardList{Items: []apitypes.CardBrief{}}),
+	})
+	h := newQueueHarness(t, srv.URL)
+	h.seed(t, srv.URL, addEntry("A", "Fix login"))
+	err := h.run(t, "sync")
+	if err == nil {
+		t.Fatalf("sync succeeded; stdout %q", h.out.String())
+	}
+	if es := h.queue(t, srv.URL); len(es) != 1 || es[0].ID != "A" {
+		t.Errorf("queue = %+v, want the add kept", es)
+	}
+	if strings.Contains(h.out.String(), "sent") {
+		t.Errorf("stdout = %q, must not report the add as sent", h.out.String())
+	}
+}
+
+// An answer with a number but no id is no acknowledgement: the add stays.
+func TestReplayedAddNeedsACardIDAndNumber(t *testing.T) {
+	t.Parallel()
+	srv := serve(t, map[string]http.HandlerFunc{"POST /api/v1/projects/demo/cards": reply(201, map[string]any{"number": 7})})
+	h := newQueueHarness(t, srv.URL)
+	h.seed(t, srv.URL, addEntry("A", "Fix login"))
+	if err := h.run(t, "sync"); err == nil {
+		t.Fatal("sync succeeded on an answer without a card id")
+	}
+	if es := h.queue(t, srv.URL); len(es) != 1 {
+		t.Errorf("queue = %+v, want the add kept", es)
+	}
+}
+
 func envOwner(t *testing.T, h *harness) string {
 	t.Helper()
 	owner, ok := (&app{f: h.f}).outboxOwner()
 	if !ok {
 		t.Fatal("no owner for LORVIK_TOKEN")
 	}
-	return owner
+	return owner.Owner
 }
 
 // LORVIK_TOKEN names nobody, so the token itself tells whose entry it is:

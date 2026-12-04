@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
+	"github.com/BonfireTrunk/lorvik/internal/client"
 )
 
 // The inbox cursor and a rotated token live in the user config file next to
@@ -125,21 +127,21 @@ func sessionCursorKey(secret, label string) string {
 // read). A session without a key of its own starts from the token-only
 // cursor, so introducing labels never re-reads history.
 func (a *app) storedCursor(secret, label string) string {
+	if a.sign == nil {
+		return ""
+	}
+	// What was read with the credential, under the token it came with: a
+	// rotation or an agent renewal since moved the keys in the file, and the
+	// project binding is not read again.
+	st := a.sign.settings
+	secret = cmp.Or(st.Token, secret)
 	key := sessionCursorKey(secret, label)
 	if key == "" {
 		return ""
 	}
-	s, err := a.settings()
-	if err != nil {
-		return ""
-	}
-	m, err := readTOMLFile(s.ConfigPath)
-	if err != nil {
-		return ""
-	}
-	v, ok := m[key]
+	v, ok := st.Stored[key]
 	if !ok {
-		v = m[cursorKey(secret)]
+		v = st.Stored[cursorKey(secret)]
 	}
 	id, _, _ := splitCursor(v)
 	return id
@@ -155,16 +157,21 @@ func (a *app) saveCursor(cursor string) error {
 	if sessionCursorKey(token, a.cl.Session) == "" {
 		return fmt.Errorf("no token to store the inbox cursor under; run `lorvik login` or set LORVIK_TOKEN")
 	}
-	s, err := a.settings()
-	if err != nil {
-		return err
-	}
-	err = editConfig(s.ConfigPath, func(m map[string]string) (map[string]string, error) {
+	sg := a.sign.settings
+	err := editConfig(sg.ConfigPath, func(m map[string]string) (map[string]string, error) {
 		token := token
-		// Another chat renewed the file's token since this one read it; its
-		// cursors moved to the new token, so this one follows them there.
-		if !s.TokenFromEnv && m["token"] != "" && m["token"] != token {
-			token = m["token"]
+		if !sg.TokenFromEnv {
+			// A file that now holds another sign-in or server is not this
+			// cursor's: what was read under the old one must not move the
+			// new one's feed, whether or not the secret is the same.
+			if !a.sign.holds(m) {
+				return nil, nil
+			}
+			// Another chat of the same sign-in rotated the token; its cursors
+			// moved to the new token, so this one follows them.
+			if m["token"] != "" && m["token"] != token {
+				token = m["token"]
+			}
 		}
 		key := sessionCursorKey(token, a.cl.Session)
 		updates := map[string]string{key: cursor}
@@ -197,29 +204,28 @@ func (a *app) saveCursor(cursor string) error {
 	return nil
 }
 
-// tokenRotated returns the client's OnToken hook. old is the secret in use
-// before rotation. A token from the user config is replaced there, taking the
-// cursor along; one from LORVIK_TOKEN can only be announced, because the
-// environment belongs to the caller. The notice never carries the secret.
-func (a *app) tokenRotated(old string) func(string) {
+// tokenRotated returns the client's OnToken hook for c, whose token came with
+// s. A token from the user config is replaced there, taking the cursor along,
+// unless the file moved on to another sign-in or server since c was made; one
+// from LORVIK_TOKEN can only be announced, because the environment belongs to
+// the caller. The notice never carries the secret.
+func (a *app) tokenRotated(c *client.Client, s Settings) func(string) {
+	old, server := c.Token(), c.BaseURL()
 	return func(secret string) {
-		s, err := a.settings()
-		if err != nil {
-			fmt.Fprintf(a.errOut(), "lorvik: the server rotated your token but it could not be saved: %v\n", err)
-			return
-		}
 		if s.TokenFromEnv {
 			fmt.Fprintln(a.errOut(), "lorvik: the server rotated your token; LORVIK_TOKEN stops working in 24h; store the token in the config file or mint a new one with lorvik token create")
 			return
 		}
-		err = editConfig(s.ConfigPath, func(m map[string]string) (map[string]string, error) {
-			return rotatedCursors(m, old, secret, a.cl.Session, a.cl.Cursor, a.f.Time()), nil
-		})
-		if err != nil {
+		saved, err := saveRotation(rotation{Path: s.ConfigPath, Server: server, Secret: secret, Old: old, Session: c.Session, Cursor: c.Cursor, Now: a.f.Time()})
+		switch {
+		case err != nil:
 			fmt.Fprintf(a.errOut(), "lorvik: the server rotated your token but it could not be saved: %v\n", err)
-			return
+		case !saved:
+			fmt.Fprintln(a.errOut(), "lorvik: the server rotated your token, but the config file holds another sign-in now; the rotated token was not saved")
+		default:
+			old = secret
+			fmt.Fprintln(a.errOut(), "lorvik: token rotated and saved to the config file")
 		}
-		fmt.Fprintln(a.errOut(), "lorvik: token rotated and saved to the config file")
 	}
 }
 

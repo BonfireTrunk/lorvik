@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -42,6 +43,12 @@ type Settings struct {
 	// repo's .lorvik.toml never sets it, since a cloned repo is not trusted
 	// with your credential.
 	TokenServer string
+	// LoginID names the sign-in that saved Token in the user config (loginIDKey);
+	// empty for a config written before sign-ins recorded one.
+	LoginID string
+	// Stored is the config file Token and the inbox cursors live in, as read
+	// with the credential.
+	Stored map[string]string
 	// APIURLFrom names where APIURL came from, for messages.
 	APIURLFrom string
 	// Binding is the .lorvik.toml that supplied values, if any.
@@ -72,6 +79,8 @@ func Resolve(fl Flags, getenv func(string) string, cwd string) (Settings, error)
 		APIURL:       first(fl.APIURL, envURL, bound["api_url"], user["api_url"], defaultAPIURL),
 		Token:        first(envToken, user["token"]),
 		Project:      first(fl.Project, getenv("LORVIK_PROJECT"), bound["project"]),
+		LoginID:      user[loginIDKey],
+		Stored:       user,
 		TokenFromEnv: envToken != "",
 		TokenServer:  first(user["api_url"], fl.APIURL, envURL, defaultAPIURL),
 		Binding:      bindPath,
@@ -292,28 +301,55 @@ func editConfig(path string, change func(current map[string]string) (map[string]
 // concurrent reader never sees a half-written file. The directory exists:
 // the caller creates it before locking.
 func writeFileAtomic(path string, data []byte) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+	return writeFileAtomicMode(path, data, 0o600, false)
+}
+
+// writeFileAtomicMode is writeFileAtomic with the file's permissions. The
+// replacement is created exclusively under a unique name, so the umask applies
+// at creation as for a plain write. With keepMode, replacing a regular file
+// gives the replacement that file's mode; without it the file gets exactly
+// perm. The rename replaces whatever stands at path, a symbolic link included,
+// and never writes through it.
+func writeFileAtomicMode(path string, data []byte, perm os.FileMode, keepMode bool) error {
+	fail := func(err error) error { return fmt.Errorf("write %s: %w", filepath.Base(path), err) }
+	prefix := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"-")
+	var tmp *os.File
+	for {
+		var err error
+		tmp, err = os.OpenFile(prefix+strconv.FormatUint(rand.Uint64(), 10), os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return fail(err)
+		}
 	}
 	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+	chmod := !keepMode
+	if keepMode {
+		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
+			perm, chmod = fi.Mode().Perm(), true
+		}
+	}
+	if chmod {
+		if err := tmp.Chmod(perm); err != nil {
+			tmp.Close()
+			return fail(err)
+		}
 	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+		return fail(err)
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+		return fail(err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+		return fail(err)
 	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+		return fail(err)
 	}
 	return nil
 }

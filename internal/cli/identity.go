@@ -45,6 +45,10 @@ type agentIdentity struct {
 	// the agent and renew its token.
 	LoginToken  string
 	LoginServer string
+	// LoginID is the sign-in LoginToken belongs to. The agent file is only
+	// good for the sign-in it was made from: another account or org on the
+	// same machine must not keep acting as the old one's agent.
+	LoginID string
 }
 
 // serverHarness maps a harness name the CLI detects to the server's.
@@ -97,13 +101,13 @@ func (s Settings) asAgent(id agentIdentity) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
-	id.LoginToken, id.LoginServer = s.Token, s.TokenServer
+	id.LoginToken, id.LoginServer, id.LoginID = s.Token, s.TokenServer, s.LoginID
 	s.Token = ""
-	if file["api_url"] != "" && sameServer(file["api_url"], id.LoginServer) {
+	if file["api_url"] != "" && sameServer(file["api_url"], id.LoginServer) && file[loginIDKey] == id.LoginID {
 		s.Token, id.ID, id.Joined = file["token"], file["agent_id"], splitList(file["joined"])
 		id.Expires, _ = time.Parse(time.RFC3339, file["token_expires_at"])
 	}
-	s.ConfigPath, s.Agent = id.Path, &id
+	s.ConfigPath, s.Agent, s.Stored = id.Path, &id, file
 	return s, nil
 }
 
@@ -112,7 +116,7 @@ func (s Settings) asAgent(id agentIdentity) (Settings, error) {
 // under the file's lock and looks again once it holds it, so chats starting
 // together register one agent and mint one token. refused, when set, is a
 // token the server turned down, renewed whatever this machine's clock says.
-func (a *app) agentToken(s Settings, refused string) (Settings, error) {
+func (a *app) agentToken(ctx context.Context, s Settings, refused string) (Settings, error) {
 	id := s.Agent
 	// The agent lives on your login: signed out, it stops at once rather than
 	// running on until its cached token lapses.
@@ -126,15 +130,22 @@ func (a *app) agentToken(s Settings, refused string) (Settings, error) {
 	}
 	var fresh map[string]string
 	err := editConfig(id.Path, func(cur map[string]string) (map[string]string, error) {
-		if exp, _ := time.Parse(time.RFC3339, cur["token_expires_at"]); sameServer(cur["api_url"], id.LoginServer) && cur["token"] != "" && cur["token"] != refused && now.Add(renewBefore).Before(exp) {
+		// Under the file's lock, before a cached token is accepted or one is
+		// made: another account may have signed in and set up its own agent
+		// here since this process took its sign-in.
+		if err := a.resumeSignIn(); err != nil {
+			return nil, err
+		}
+		ours := sameServer(cur["api_url"], id.LoginServer) && cur[loginIDKey] == id.LoginID
+		if exp, _ := time.Parse(time.RFC3339, cur["token_expires_at"]); ours && cur["token"] != "" && cur["token"] != refused && now.Add(renewBefore).Before(exp) {
 			fresh = cur
 			return nil, nil
 		}
 		stale := cur
-		if !sameServer(cur["api_url"], id.LoginServer) {
+		if !ours {
 			cur = map[string]string{}
 		}
-		updates, err := a.mintAgentToken(cur, *id, now)
+		updates, err := a.mintAgentToken(ctx, cur, id, now)
 		if err != nil {
 			return nil, err
 		}
@@ -156,12 +167,12 @@ func (a *app) agentToken(s Settings, refused string) (Settings, error) {
 
 // renewAgent renews the harness agent's token on c once it nears expiry, for
 // a command that outlives the token, such as inbox --follow.
-func (a *app) renewAgent(c *client.Client) error {
+func (a *app) renewAgent(ctx context.Context, c *client.Client) error {
 	id := a.agent
 	if id == nil || a.f.Time().Add(renewBefore).Before(id.Expires) {
 		return nil
 	}
-	s, err := a.agentToken(Settings{Token: c.Token(), Agent: id}, "")
+	s, err := a.agentToken(ctx, Settings{Token: c.Token(), Agent: id}, "")
 	if err != nil {
 		return err
 	}
@@ -172,20 +183,20 @@ func (a *app) renewAgent(c *client.Client) error {
 // renewRefused is the client's Renew for a harness agent: a token the server
 // refused is replaced even when this machine's clock, perhaps behind the
 // server's, says it is fresh.
-func (a *app) renewRefused(_ context.Context, refused string) (string, error) {
-	s, err := a.agentToken(Settings{Agent: a.agent}, refused)
+func (a *app) renewRefused(ctx context.Context, refused string) (string, error) {
+	s, err := a.agentToken(ctx, Settings{Agent: a.agent}, refused)
 	return s.Token, err
 }
 
 // mintAgentToken registers the agent when its file names none, else mints
 // it a new token, and returns the file's new keys. The inbox cursors move to
 // the new token, and the projects found are asked about again.
-func (a *app) mintAgentToken(cur map[string]string, id agentIdentity, now time.Time) (map[string]string, error) {
+func (a *app) mintAgentToken(ctx context.Context, cur map[string]string, id *agentIdentity, now time.Time) (map[string]string, error) {
 	hc, err := client.New(id.LoginServer, id.LoginToken)
 	if err != nil {
 		return nil, err
 	}
-	ctx := context.Background()
+	hc.OnToken = a.loginRotated(id, now)
 	agentID := cur["agent_id"]
 	var secret string
 	var expires time.Time
@@ -227,7 +238,28 @@ func (a *app) mintAgentToken(cur map[string]string, id agentIdentity, now time.T
 	updates["api_url"], updates["agent_id"], updates["agent"], updates["harness"] = id.LoginServer, agentID, id.Name, id.Harness
 	updates["token_expires_at"] = expires.UTC().Format(time.RFC3339)
 	updates["joined"] = ""
+	updates[loginIDKey] = id.LoginID
 	return updates, nil
+}
+
+// loginRotated saves the successor of your login that the server sends with
+// an answer to the agent's registration or renewal. These calls may be the
+// first made with the login inside its rotation window, and the successor
+// comes only once: unsaved, the login stops working a day later and the agent
+// with it. The save fails closed like any rotation (saveRotation).
+func (a *app) loginRotated(id *agentIdentity, now time.Time) func(string) {
+	return func(secret string) {
+		saved, err := saveRotation(rotation{Path: userConfigPath(a.getenv), Server: id.LoginServer, Secret: secret, Old: id.LoginToken, Now: now})
+		switch {
+		case err != nil:
+			fmt.Fprintf(a.errOut(), "lorvik: the server rotated your login token but it could not be saved: %v\n", err)
+		case !saved:
+			fmt.Fprintln(a.errOut(), "lorvik: the server rotated your login token, but the config file holds another sign-in now; the rotated token was not saved")
+		default:
+			id.LoginToken = secret
+			fmt.Fprintln(a.errOut(), "lorvik: your login token was rotated and saved to the config file")
+		}
+	}
 }
 
 // yourAgent finds the agent named name that you registered, after

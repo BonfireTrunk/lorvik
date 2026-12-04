@@ -79,25 +79,14 @@ func (c *Client) StreamEvents(ctx context.Context, project, after string, fn fun
 	v := url.Values{}
 	setIf(v, "project", project)
 	setIf(v, "after", after)
-	req, err := c.newRequest(ctx, http.MethodGet, withQuery("/events/stream", v), nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Accept", "text/event-stream")
-	// The shared client has a total timeout that would cut a long stream.
-	resp, err := (&http.Client{Transport: c.http.Transport, CheckRedirect: stayOnOrigin}).Do(req)
+	resp, err := c.openStream(ctx, withQuery("/events/stream", v))
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil
 		}
-		return c.connErr(err)
+		return err
 	}
 	defer resp.Body.Close()
-	c.capture(resp.Header)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
-		return parseAPIError(resp.StatusCode, raw)
-	}
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
 	var data []string
@@ -125,7 +114,40 @@ func (c *Client) StreamEvents(ctx context.Context, project, after string, fn fun
 		}
 	}
 	if err := sc.Err(); err != nil && ctx.Err() == nil {
-		return fmt.Errorf("read event stream: %w", err)
+		return c.connErr(fmt.Errorf("read event stream: %w", err))
 	}
 	return nil
+}
+
+// openStream sends the stream request and returns the response when it is a
+// success. A refused token is renewed and the request sent once more, by the
+// rule requests follow; only the opening is retried, never a stream that
+// already delivered events.
+func (c *Client) openStream(ctx context.Context, path string) (*http.Response, error) {
+	open := func() (*http.Response, error) {
+		req, err := c.newRequest(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "text/event-stream")
+		// The shared client has a total timeout that would cut a long stream.
+		resp, err := (&http.Client{Transport: c.http.Transport, CheckRedirect: stayOnOrigin}).Do(req)
+		if err != nil {
+			return nil, c.connErr(err)
+		}
+		c.capture(resp.Header)
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes))
+			return nil, parseAPIError(resp.StatusCode, raw)
+		}
+		return resp, nil
+	}
+	resp, err := open()
+	if retry, rerr := c.renewAfter(ctx, err); rerr != nil {
+		return nil, rerr
+	} else if retry {
+		return open()
+	}
+	return resp, err
 }

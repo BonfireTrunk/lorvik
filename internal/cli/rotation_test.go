@@ -29,7 +29,7 @@ func TestRotatedTokenFromTheConfigFileIsSavedWithItsCursor(t *testing.T) {
 		"GET /api/v1/actors": reply(200, fixtureActors()),
 	})
 	h := newHarness(t, srv)
-	h.useToken(srv, oldSecret, false)
+	h.useToken(srv, false)
 	if err := UpdateUserConfig(func(k string) string { return h.env[k] }, map[string]string{"cursor_" + oldSecret[:12]: "4242"}); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestRotatedTokenFromTheEnvironmentIsAnnouncedNotStored(t *testing.T) {
 		"GET /api/v1/actors": reply(200, fixtureActors()),
 	})
 	h := newHarness(t, srv)
-	h.useToken(srv, oldSecret, true)
+	h.useToken(srv, true)
 	if err := h.run(t, "me"); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestRotatedTokenIsUsedByTheNextRequestInTheSameCommand(t *testing.T) {
 		"GET /api/v1/actors": reply(200, fixtureActors()),
 	}))
 	h := newHarness(t, srv)
-	h.useToken(srv, oldSecret, true)
+	h.useToken(srv, true)
 	if err := h.run(t, "-p", "demo", "show", "42"); err != nil {
 		t.Fatal(err)
 	}
