@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useAction, useCanSubmit } from '../../composables/useAction'
 import { useEventRefresh } from '../../composables/useEventRefresh'
 import { useHistoryList } from '../../composables/useHistoryList'
@@ -24,9 +24,7 @@ const list = useHistoryList(
   (q) => api.comments(props.slug, props.number, q),
   (c: Comment) => c.id,
 )
-const { loading, error: loadError, hasOlder, loadOlder } = list
-// The API lists newest first; the thread reads oldest first, earlier pages above.
-const items = computed(() => [...list.items.value].reverse())
+const { items, loading, error: loadError, olderFailed, hasOlder, loadOlder } = list
 
 function load(): Promise<void> {
   return list.refresh()
@@ -66,7 +64,14 @@ watch(
   <section>
     <h2 class="h2">Comments</h2>
     <div class="space-y-2">
-      <LoadMore :has-more="hasOlder" :loading="loading" @load="loadOlder()" />
+      <form v-if="canIn(slug, 'member')" class="space-y-2 pb-2" @submit.prevent="post">
+        <label class="label" :for="`comment-${number}`">Add a comment</label>
+        <textarea :id="`comment-${number}`" v-model="text" class="field" rows="3" :aria-describedby="`comment-${number}-hint`" @keydown="onKeydown"></textarea>
+        <MarkdownHint :id="`comment-${number}-hint`">Ctrl+Enter posts.</MarkdownHint>
+        <button type="submit" class="btn" :disabled="!canSubmit">Post</button>
+      </form>
+      <ErrorBanner :error="error" />
+      <ErrorBanner v-if="!olderFailed" :error="loadError" :retry="load" />
       <div v-if="items.length" class="list">
         <div v-for="h in items" :key="h.id" class="py-3">
           <p class="mb-1 flex gap-3 text-xs">
@@ -76,15 +81,9 @@ watch(
           <NoteBody :text="h.body" :project="slug" />
         </div>
       </div>
+      <LoadMore :has-more="hasOlder" :loading="loading" @load="loadOlder()" />
       <LoadState :loading="false" :empty="!items.length && !error && !loadError" empty-text="No comments yet." />
-      <form v-if="canIn(slug, 'member')" class="space-y-2 pt-1" @submit.prevent="post">
-        <label class="label" :for="`comment-${number}`">Add a comment</label>
-        <textarea :id="`comment-${number}`" v-model="text" class="field" rows="3" :aria-describedby="`comment-${number}-hint`" @keydown="onKeydown"></textarea>
-        <MarkdownHint :id="`comment-${number}-hint`">Ctrl+Enter posts.</MarkdownHint>
-        <button type="submit" class="btn" :disabled="!canSubmit">Post</button>
-      </form>
-      <ErrorBanner :error="loadError" :retry="load" />
-      <ErrorBanner :error="error" />
+      <ErrorBanner v-if="olderFailed" :error="loadError" :retry="loadOlder" />
     </div>
   </section>
 </template>

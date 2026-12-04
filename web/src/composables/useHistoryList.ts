@@ -14,8 +14,16 @@ export function useHistoryList<T>(fetch: (q: HistoryQuery) => Promise<T[]>, key:
   const items = ref<T[]>([]) as Ref<T[]>
   // The before value of the next older page; empty when the oldest is loaded.
   const older = ref('')
-  const loading = ref(false)
-  const error = ref<unknown>(null)
+  const refreshes = ref(0)
+  const readingOlder = ref(false)
+  const loading = computed(() => refreshes.value > 0 || readingOlder.value)
+  // Each kind of read keeps its own error, so a refresh that works does not hide an older page that failed.
+  const newestError = ref<unknown>(null)
+  const olderError = ref<unknown>(null)
+  const error = computed(() => newestError.value ?? olderError.value)
+  const olderFailed = computed(() => !newestError.value && !!olderError.value)
+  // Counts resets: a read answered after one belongs to a list no longer shown.
+  let current = 0
 
   async function page(before?: string): Promise<{ rows: T[]; next: string }> {
     const got = await fetch({ before, limit: PAGE + 1 })
@@ -23,44 +31,58 @@ export function useHistoryList<T>(fetch: (q: HistoryQuery) => Promise<T[]>, key:
     return { rows, next: got.length > PAGE ? key(rows[rows.length - 1]!) : '' }
   }
 
-  async function run(fn: () => Promise<void>): Promise<void> {
-    loading.value = true
+  async function refresh(): Promise<void> {
+    const mine = current
+    refreshes.value++
     try {
-      await fn()
-      error.value = null
-    } catch (e) {
-      error.value = e
-    } finally {
-      loading.value = false
-    }
-  }
-
-  function refresh(): Promise<void> {
-    return run(async () => {
       const { rows, next } = await page()
+      if (mine !== current) return
       const seam = next ? items.value.findIndex((t) => key(t) === next) : -1
       if (seam >= 0) {
         items.value = [...rows, ...items.value.slice(seam + 1)]
       } else {
         items.value = rows
         older.value = next
+        olderError.value = null
       }
-    })
+      newestError.value = null
+    } catch (e) {
+      if (mine === current) newestError.value = e
+    } finally {
+      if (mine === current) refreshes.value--
+    }
   }
 
-  function loadOlder(): Promise<void> {
-    return run(async () => {
-      const { rows, next } = await page(older.value)
+  // One at a time: a second call for the same page would append its rows twice. A refresh that starts the list over
+  // moves `older`, and the page asked for before it no longer follows the rows shown.
+  async function loadOlder(): Promise<void> {
+    if (readingOlder.value) return
+    const mine = current
+    const from = older.value
+    const stale = (): boolean => mine !== current || from !== older.value
+    readingOlder.value = true
+    try {
+      const { rows, next } = await page(from)
+      if (stale()) return
       items.value = [...items.value, ...rows]
       older.value = next
-    })
+      olderError.value = null
+    } catch (e) {
+      if (!stale()) olderError.value = e
+    } finally {
+      if (mine === current) readingOlder.value = false
+    }
   }
 
   function reset(): void {
+    current++
     items.value = []
     older.value = ''
-    error.value = null
+    refreshes.value = 0
+    readingOlder.value = false
+    newestError.value = null
+    olderError.value = null
   }
 
-  return { items, loading, error, hasOlder: computed(() => older.value !== ''), refresh, loadOlder, reset }
+  return { items, loading, error, olderFailed, hasOlder: computed(() => older.value !== ''), refresh, loadOlder, reset }
 }
