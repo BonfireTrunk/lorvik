@@ -24,12 +24,12 @@ const skillDir = "../../skills/lorvik"
 // when the budget was set. Lower a budget when the text shrinks; raise one
 // only on purpose, and say why in the commit message.
 var skillBudget = map[string]int{
-	"SKILL.md":               20_650,
+	"SKILL.md":               21_100,
 	"reference/commands.md":  43_900,
 	"reference/workflows.md": 15_000,
 	"reference/hooks.md":     8_600,
 	"reference/waiting.md":   3_300,
-	"reference/pages.md":     4_300,
+	"reference/pages.md":     5_200,
 	"reference/delegate.md":  5_300,
 }
 

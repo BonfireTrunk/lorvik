@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import CardLink from '../components/card/CardLink.vue'
 import CardPanel from '../components/card/CardPanel.vue'
 import ErrorBanner from '../components/ErrorBanner.vue'
@@ -11,7 +11,8 @@ import TimeAgo from '../components/TimeAgo.vue'
 import { useAction } from '../composables/useAction'
 import { useCardPanel } from '../composables/useCardPanel'
 import { useEventRefresh } from '../composables/useEventRefresh'
-import { foldBody } from '../composables/useFoldForm'
+import FoldFields from '../components/card/FoldFields.vue'
+import { foldBody, useFoldForm } from '../composables/useFoldForm'
 import { usePagedList } from '../composables/usePagedList'
 import { api } from '../lib/api'
 import { isClosed } from '../lib/cards'
@@ -54,8 +55,8 @@ function foldLabel(c: CardBrief): string {
   return isClosed(c.status) ? 'not folded' : ''
 }
 
-const paths = ref<Record<number, string>>({})
-const nones = ref<Record<number, boolean>>({})
+const picked = ref<number[]>([])
+const { fields: foldFields, reset: resetFold } = useFoldForm(() => false)
 const { busy, error: foldError, run } = useAction()
 const {
   items: unfolded,
@@ -64,36 +65,55 @@ const {
   error: unfoldedError,
   hasMore: unfoldedHasMore,
   load: loadUnfolded,
+  reload: reloadUnfolded,
+  remove: removeUnfolded,
+  clear: clearUnfolded,
 } = usePagedList((limit, cursor) => {
   const slug = scope.value === 'project' ? projects.current : ''
   return slug ? api.unfolded(slug, limit, cursor) : Promise.resolve({ items: [], remaining: 0 })
 })
 
-// The unfolded list carries no version, so the card is read first.
-function foldOf(c: CardBrief) {
-  return foldBody({ path: paths.value[c.number] ?? '', none: nones.value[c.number] === true })
-}
+const chosen = computed(() => unfolded.value.filter((c) => picked.value.includes(c.number)).map((c) => c.number))
+const allPicked = computed({
+  get: () => unfolded.value.length > 0 && chosen.value.length === unfolded.value.length,
+  set: (on: boolean) => (picked.value = on ? unfolded.value.map((c) => c.number) : []),
+})
 
-async function fold(c: CardBrief): Promise<void> {
+// The unfolded list carries no version, so each card is read first. A folded card leaves the list at once, so a retry
+// after a failure starts at the one that failed. Numbers repeat across projects: after a switch the rows are another's.
+async function foldPicked(): Promise<void> {
   const slug = projects.current
-  const f = foldOf(c)
+  const f = foldBody(foldFields.value)
   if (!f) return
-  await run(async () => {
-    const full = await api.card(slug, c.number)
-    await api.foldCard(slug, c.number, { version: full.version, ...f })
+  const here = (): boolean => projects.current === slug && scope.value === 'project'
+  const ok = await run(async () => {
+    for (const n of chosen.value) {
+      const full = await api.card(slug, n)
+      await api.foldCard(slug, n, { version: full.version, ...f })
+      if (!here()) continue
+      removeUnfolded(full.id)
+      picked.value = picked.value.filter((p) => p !== n)
+    }
   })
-  await loadUnfolded()
+  if (!here()) return
+  if (ok) resetFold()
+  await reloadUnfolded()
 }
 
 onMounted(() => void loadUnfolded())
-watch([scope, () => projects.current], () => void loadUnfolded())
+watch([scope, () => projects.current], () => {
+  picked.value = []
+  resetFold()
+  clearUnfolded()
+  void loadUnfolded()
+})
 useEventRefresh({
   slug: () => '',
   source: () => [],
   match: (e) => e.type.startsWith('card.'),
   reload: () => {
     void load()
-    void loadUnfolded()
+    void reloadUnfolded()
   },
   delay: 400,
 })
@@ -138,19 +158,23 @@ useEventRefresh({
     <p v-if="scope === 'all'" class="meta">Pick a project in the switcher to see its unfolded work.</p>
     <section v-else class="space-y-2" aria-label="Unfolded">
       <h2 class="h2">Unfolded in {{ projects.current }}</h2>
-      <p class="meta">Done cards with no story and no fold. Fold each into a requirements document, or mark no contract change.</p>
+      <p class="meta">Finished cards with no story and no fold. Tick the ones that belong to the same requirements document, or that changed none, and fold them together.</p>
       <ErrorBanner :error="unfoldedError" :retry="loadUnfolded" />
       <ErrorBanner :error="foldError" />
-      <LoadState :loading="false" :empty="!unfolded.length && !unfoldedError" empty-text="Nothing waiting to be folded." />
+      <LoadState :loading="unfoldedLoading && !unfolded.length" :empty="!unfolded.length && !unfoldedError" empty-text="Nothing waiting to be folded." />
+      <form v-if="unfolded.length && canIn(projects.current, 'member')" class="flex flex-wrap items-end gap-x-4 gap-y-2 px-1 py-2" @submit.prevent="foldPicked">
+        <fieldset class="contents" :disabled="busy">
+          <label class="flex h-8 items-center gap-3 text-sm"><input v-model="allPicked" type="checkbox" :indeterminate="chosen.length > 0 && !allPicked" /> All shown</label>
+          <FoldFields v-model="foldFields" id-prefix="unfolded" inline />
+        </fieldset>
+        <button type="submit" class="btn" :disabled="busy || !chosen.length || !foldBody(foldFields)">Fold {{ chosen.length || '' }} {{ chosen.length === 1 ? 'card' : 'cards' }}</button>
+      </form>
       <ul v-if="unfolded.length" class="list">
-        <li v-for="c in unfolded" :key="c.id" class="list-row flex-wrap">
+        <li v-for="c in unfolded" :key="c.id" class="list-row">
+          <input v-if="canIn(projects.current, 'member')" v-model="picked" type="checkbox" class="self-center" :value="c.number" :disabled="busy" :aria-label="`Select #${c.number}`" />
           <span class="ident w-10 shrink-0">#{{ c.number }}</span>
           <router-link class="lnk min-w-0 flex-1 basis-48 truncate font-medium" :to="{ name: 'card', params: { slug: projects.current, number: c.number } }">{{ c.title }}</router-link>
-          <template v-if="canIn(projects.current, 'member')">
-            <input v-model="paths[c.number]" class="field field-auto w-56" placeholder="docs/requirements/x.md" :aria-label="`Document path for #${c.number}`" :disabled="nones[c.number]" />
-            <label class="flex items-center gap-1 text-sm"><input v-model="nones[c.number]" type="checkbox" /> No contract change</label>
-            <button type="button" class="btn" :disabled="busy || !foldOf(c)" @click="fold(c)">Fold</button>
-          </template>
+          <TimeAgo v-if="c.closed_at" class="meta shrink-0" :at="c.closed_at" />
         </li>
       </ul>
       <LoadMore :has-more="unfoldedHasMore" :loading="unfoldedLoading" :remaining="unfoldedRemaining" @load="loadUnfolded(true)" />

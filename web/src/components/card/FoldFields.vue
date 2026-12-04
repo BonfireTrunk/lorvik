@@ -10,5 +10,5 @@ const fields = defineModel<FoldFormFields>({ required: true })
     <label class="label" :for="`${idPrefix}-path`">Folded into (document path)</label>
     <input :id="`${idPrefix}-path`" v-model="fields.path" class="field" placeholder="docs/requirements/board.md" :disabled="fields.none" :autofocus="autofocus" />
   </div>
-  <label class="flex items-center gap-1.5 text-sm"><input v-model="fields.none" type="checkbox" /> No contract change</label>
+  <label class="flex items-center gap-1.5 text-sm" :class="inline && 'h-8'"><input v-model="fields.none" type="checkbox" /> No contract change</label>
 </template>
