@@ -375,6 +375,7 @@ func eventFixtures() []apitypes.Event {
 		ev("lock.expired", claude, lock, `{"name":"deploy","holder":`+bot+`,"purpose":"release v0.4"}`),
 		ev("token.rotated", ana, tok, `{"prefix":"lvk_u_ab12cd","replaced_by":"1002"}`),
 		ev("token.reuse_detected", ana, tok, `{"prefix":"lvk_u_ab12cd"}`),
+		ev("token.reuse_detected", ana, tok, `{"prefix":"lvk_u_ab12cd","successors_revoked":2}`),
 		ev("identity.linked", ana, member, `{"provider":"github","login":"ana-gh"}`),
 		ev("identity.unlinked", ana, member, `{"provider":"github","login":"ana-gh"}`),
 		ev("identity.signin_failed", ana, member, ""),

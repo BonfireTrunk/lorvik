@@ -12,6 +12,11 @@ RETURNING *;
 -- name: GetCard :one
 SELECT * FROM cards WHERE id = @id;
 
+-- name: LockCard :one
+-- Takes the row lock a write would, and reads the row as committed at that
+-- moment: a request that locked the card sees every change committed before it.
+SELECT * FROM cards WHERE id = @id FOR UPDATE;
+
 -- name: GetCards :many
 SELECT * FROM cards WHERE id = ANY(@ids::bigint[]);
 
@@ -152,6 +157,14 @@ ON CONFLICT (card_id) DO UPDATE
     SET actor_kind = EXCLUDED.actor_kind, actor_id = EXCLUDED.actor_id, session = EXCLUDED.session,
         expires_at = EXCLUDED.expires_at, created_at = EXCLUDED.created_at, lease_seconds = EXCLUDED.lease_seconds;
 
+-- name: ExtendClaim :execrows
+-- Moves the end of a claim the caller observed: the same holder, session and
+-- acquisition. A claim released or taken over since matches no row, and
+-- nothing is inserted.
+UPDATE claims SET expires_at = @expires_at, lease_seconds = @lease_seconds
+WHERE card_id = @card_id AND actor_kind = @actor_kind AND actor_id = @actor_id
+  AND session = @session AND created_at = @created_at;
+
 -- name: DeleteClaim :exec
 DELETE FROM claims WHERE card_id = @card_id;
 
@@ -161,6 +174,9 @@ DELETE FROM claims WHERE card_id = @card_id;
 SELECT * FROM claims
 WHERE org_id = @org_id AND actor_kind = @actor_kind AND actor_id = @actor_id
 ORDER BY expires_at, card_id;
+
+-- name: ListClaimsByProject :many
+SELECT * FROM claims WHERE project_id = @project_id ORDER BY card_id;
 
 -- name: RenewClaims :many
 -- Only rows inside the second half of their lease are touched; expires_at is
@@ -200,9 +216,9 @@ SELECT * FROM claims WHERE expires_at <= @before::timestamptz
 ORDER BY expires_at LIMIT @max_rows;
 
 -- name: LockExpiredClaim :one
--- The lock is taken before the card is written, the order every claim path
--- uses (claim row, then card row). Under the lock the expiry is checked
--- again: a claim renewed, released or retaken meanwhile is not returned.
+-- The caller has locked the card first (see internal/server/lockorder.go).
+-- Under this lock the expiry is checked again: a claim renewed, released or
+-- retaken meanwhile is not returned.
 SELECT * FROM claims WHERE card_id = @card_id AND expires_at <= @before::timestamptz FOR UPDATE;
 
 -- name: AddCardLink :execrows

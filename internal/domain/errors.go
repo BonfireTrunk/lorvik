@@ -16,6 +16,10 @@ var (
 	ErrInvalidTransition = errors.New("invalid status transition")
 	ErrUnauthorized      = errors.New("unauthorized")
 	ErrForbidden         = errors.New("forbidden")
+	// ErrRowsMoved says the rows a request locked are no longer the ones it
+	// chose them by: it asks for the whole transaction to run again. It is
+	// a version conflict when that fails too.
+	ErrRowsMoved = fmt.Errorf("rows changed while they were being locked: %w", ErrVersionConflict)
 )
 
 // ValidationError reports one or more field problems. Callers aggregate with
@@ -23,6 +27,10 @@ var (
 type ValidationError struct {
 	Field string
 	Msg   string
+	// Constraint names the database constraint a unique violation hit, for
+	// callers that tell a lost race from a bad value. It is never sent to
+	// clients: Field is what they see.
+	Constraint string
 }
 
 func (e *ValidationError) Error() string {

@@ -324,7 +324,11 @@ func eventSentence(e apitypes.Event, name cmdutil.NameFunc) string {
 	case "token.rotated":
 		return fmt.Sprintf("%s's token %s was rotated", by, p.str("prefix"))
 	case "token.reuse_detected":
-		return fmt.Sprintf("a rotated token of %s (%s) was used again and has been revoked", by, p.str("prefix"))
+		out := fmt.Sprintf("a rotated token of %s (%s) was used again and has been revoked", by, p.str("prefix"))
+		if n, _ := p.int("successors_revoked"); n > 0 {
+			out += fmt.Sprintf(", with the %d token(s) that replaced it; sign in again where a token stopped working", n)
+		}
+		return out
 	}
 	return fmt.Sprintf("%s %s %s", by, e.Type, subjectRef(e.Subject))
 }

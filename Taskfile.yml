@@ -75,9 +75,9 @@ tasks:
       - go test -race -count=1 ./...
 
   test:integration:
-    desc: Run store tests against a real Postgres (needs LORVIK_TEST_DATABASE_URL)
+    desc: Run store and two-request tests against a real Postgres (needs LORVIK_TEST_DATABASE_URL)
     cmds:
-      - go test -race -count=1 -tags integration {{.CLI_ARGS}} ./internal/store/...
+      - go test -race -count=1 -tags integration {{.CLI_ARGS}} ./internal/store/... ./internal/lorvikd/...
 
   lint:
     desc: gofmt, go vet, golangci-lint

@@ -167,8 +167,10 @@ export function describeEvent(e: LorvikEvent, name: (id: string) => string, here
       return 'had repeated wrong passwords entered for their login, up to a sign-in limit; tries over it are refused for now'
     case 'token.rotated':
       return `token ${str(p, 'prefix')} was rotated`
-    case 'token.reuse_detected':
-      return `token ${str(p, 'prefix')}: an old secret was used after rotation`
+    case 'token.reuse_detected': {
+      const successors = Number(p.successors_revoked) || 0
+      return `token ${str(p, 'prefix')}: an old secret was used after rotation${successors > 0 ? `; the ${successors} token(s) that replaced it were revoked too, sign in again where a token stopped working` : ''}`
+    }
     case 'lock.acquired':
       return `took lock ${str(p, 'name')} for${quote(str(p, 'purpose'))}`
     case 'lock.released': {

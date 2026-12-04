@@ -54,6 +54,9 @@ const (
 	// SignInTokenTTL is how long a person has to choose or create an org
 	// after signing in.
 	SignInTokenTTL = 10 * time.Minute
+	// InvitationTTL is how long an invitation stays open, counted from the
+	// time it was sent.
+	InvitationTTL = 14 * 24 * time.Hour
 )
 
 // TokenTTLDefaultOrDefault returns the org's default token lifetime.
@@ -188,6 +191,17 @@ type Membership struct {
 	GrantedBy *ID    // user id; nil for the bootstrap owner and for a request made by signing in with GitHub
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// Invited reports whether m is an invitation: a pending row an admin wrote,
+// not a request to join.
+func (m Membership) Invited() bool { return m.Status == RecordPending && m.GrantedBy != nil }
+
+// InvitationExpired reports whether m is an invitation sent InvitationTTL ago
+// or more. An invitation is written, and written again, only when it is sent,
+// so UpdatedAt is the time it was sent.
+func (m Membership) InvitationExpired(now time.Time) bool {
+	return m.Invited() && !now.Before(m.UpdatedAt.Add(InvitationTTL))
 }
 
 // ProjectMember is an actor's role in one project. Same shape as Membership;

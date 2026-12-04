@@ -355,7 +355,7 @@ func (s *Service) CreateAgent(ctx context.Context, in apitypes.CreateAgent) (api
 			return err
 		}
 		agent, err = tx.CreateAgent(ctx, agent)
-		if ve, ok := errors.AsType[*domain.ValidationError](err); ok && ve.Field == "agents_name_key" {
+		if ve, ok := errors.AsType[*domain.ValidationError](err); ok && ve.Constraint == "agents_name_key" {
 			// A registration of the same name committed after the check above.
 			return fmt.Errorf("agent %q: %w", in.Name, errExists)
 		}
@@ -440,6 +440,9 @@ func (s *Service) BindAgent(ctx context.Context, id domain.ID, slug string, in a
 		if _, err := s.bindAgent(ctx, tx, p, agent, slug, rights, s.now()); err != nil {
 			return err
 		}
+		if err := s.releaseClaimsOfActors(ctx, tx, p, agent.Ref()); err != nil {
+			return err
+		}
 		out, err = s.agentDetail(ctx, tx, p, agent)
 		return err
 	})
@@ -473,6 +476,9 @@ func (s *Service) UnbindAgent(ctx context.Context, id domain.ID, slug string) er
 			return err
 		}
 		if err := s.endSessionGrants(ctx, tx, p, agent, &proj.ID); err != nil {
+			return err
+		}
+		if err := s.releaseClaimsOfActors(ctx, tx, p, agent.Ref()); err != nil {
 			return err
 		}
 		return s.dropAssignments(ctx, tx, p, agent.Ref())
@@ -602,6 +608,9 @@ func (s *Service) stopAgent(ctx context.Context, tx Store, p Principal, agent do
 	if err := s.endSessionGrants(ctx, tx, p, agent, nil); err != nil {
 		return domain.Agent{}, err
 	}
+	if err := s.releaseClaimsOfActors(ctx, tx, p, agent.Ref()); err != nil {
+		return domain.Agent{}, err
+	}
 	// Its waiting requests to join projects go too: a stopped agent can never be let in.
 	reqs, err := tx.ListAgentRequests(ctx, p.OrgID, agent.CreatedBy)
 	if err != nil {
@@ -659,7 +668,7 @@ func (s *Service) RestoreAgent(ctx context.Context, id domain.ID) (apitypes.Agen
 			agent.Status = domain.RecordPending
 		}
 		agent, err = tx.UpdateAgent(ctx, agent)
-		if ve, ok := errors.AsType[*domain.ValidationError](err); ok && ve.Field == "agents_name_key" {
+		if ve, ok := errors.AsType[*domain.ValidationError](err); ok && ve.Constraint == "agents_name_key" {
 			// A registration of the same name committed after the check above.
 			return taken
 		}

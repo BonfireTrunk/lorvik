@@ -82,7 +82,7 @@ An agent answers a question only with the answer right in that project, and neve
 - A decision already superseded by a done successor takes no second one (422 on `supersedes`). Two proposals may name the same predecessor at the same time.
 - When the successor becomes done, whether created done or accepted later, the old decision is dropped with reason `superseded` in the same transaction, with `card.status_changed` carrying `superseded_by` and `kind`. If the old decision is no longer done at that moment (revoked meanwhile, or retired by a rival), it is left as it is and no event is written (`TestSupersedeLeavesAnOldDecisionThatIsNoLongerDone`); the successor keeps its `supersedes` link.
 - The `supersedes` link cannot be created or removed through the link routes (422 on `kind`).
-- `Card.decision` carries `accepted_by`, `accepted_at`, `supersedes` and `superseded_by`. The acceptor is kept after a revoke or supersession.
+- `Card.decision` carries `accepted_by`, `accepted_at`, `supersedes` and `superseded_by`. The acceptor is kept after a revoke or supersession. When a rival successor is accepted after the first one retired the old decision, `superseded_by` still names the first (`decisionInfo` picks the earliest acceptance), as the `card.status_changed` event does.
 
 **Applies.** A decision links to cards it applies to with link kind `applies` (decision to card; any other source kind is 422). A decision in the global project may apply to cards in any project; the card shows an incoming `applies` link naming the global project (`TestAppliesLinksFromADecisionAcrossProjectsThroughGlobal`). The link does not change either card's status. Provenance of a decision made by `decide=true` is the `relates` link, not `applies`.
 

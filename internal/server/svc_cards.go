@@ -36,7 +36,7 @@ func parentRules(childKind domain.CardKind, parent domain.Card) error {
 
 // buildCard turns a create request into a validated domain card. When the
 // request supersedes a decision it also returns that decision.
-func (s *Service) buildCard(ctx context.Context, tx Store, p Principal, proj domain.Project, in apitypes.CreateCard, id domain.ID) (domain.Card, *domain.Card, error) {
+func (s *Service) buildCard(ctx context.Context, tx Store, p Principal, proj domain.Project, in apitypes.CreateCard, id domain.ID, parent, pred *domain.Card) (domain.Card, *domain.Card, error) {
 	var errs []error
 	kind := domain.KindTask
 	if in.Kind != "" {
@@ -95,10 +95,9 @@ func (s *Service) buildCard(ctx context.Context, tx Store, p Principal, proj dom
 	}
 	var structural error
 	if in.Parent != nil {
-		parent, err := refCard(ctx, tx, proj.ID, *in.Parent, "parent")
-		if err != nil {
-			errs = append(errs, err)
-		} else if structural = parentRules(kind, parent); structural == nil {
+		if parent == nil {
+			errs = append(errs, invalidField("parent", fmt.Sprintf("no card #%d in this project", *in.Parent)))
+		} else if structural = parentRules(kind, *parent); structural == nil {
 			c.ParentID = &parent.ID
 		}
 	}
@@ -112,7 +111,7 @@ func (s *Service) buildCard(ctx context.Context, tx Store, p Principal, proj dom
 	}
 	var old *domain.Card
 	if in.Supersedes != nil {
-		o, err := s.supersedable(ctx, tx, kind, proj, *in.Supersedes)
+		o, err := s.supersedable(ctx, tx, kind, *in.Supersedes, pred)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -130,14 +129,14 @@ func (s *Service) buildCard(ctx context.Context, tx Store, p Principal, proj dom
 
 // supersedable resolves the decision a new decision replaces: an accepted
 // decision of the same project that has no accepted successor yet.
-func (s *Service) supersedable(ctx context.Context, tx Store, kind domain.CardKind, proj domain.Project, number int64) (*domain.Card, error) {
+func (s *Service) supersedable(ctx context.Context, tx Store, kind domain.CardKind, number int64, locked *domain.Card) (*domain.Card, error) {
 	if kind != domain.KindDecision {
 		return nil, invalidField("supersedes", "only a decision supersedes another")
 	}
-	old, err := refCard(ctx, tx, proj.ID, number, "supersedes")
-	if err != nil {
-		return nil, err
+	if locked == nil {
+		return nil, invalidField("supersedes", fmt.Sprintf("no card #%d in this project", number))
 	}
+	old := *locked
 	if old.Kind != domain.KindDecision || old.Status != domain.StatusDone {
 		return nil, invalidField("supersedes", fmt.Sprintf("#%d is not an accepted decision; only an accepted decision is superseded", number))
 	}
@@ -172,7 +171,7 @@ func (s *Service) supersedeOld(ctx context.Context, tx Store, p Principal, d dom
 		if l.Kind != domain.LinkSupersedes || l.FromCardID != d.ID {
 			continue
 		}
-		old, err := tx.GetCard(ctx, l.ToCardID)
+		old, err := lockedCard(ctx, tx, l.ToCardID)
 		if err != nil {
 			return fmt.Errorf("load superseded decision: %w", err)
 		}
@@ -207,6 +206,20 @@ func (s *Service) CreateCard(ctx context.Context, slug string, in apitypes.Creat
 		if perr != nil {
 			return perr
 		}
+		// The story is resolved and locked once, then validated as locked; the
+		// decision this one replaces is locked before it is checked and before
+		// the acceptance time is taken.
+		var parent, pred *domain.Card
+		if in.Parent != nil {
+			if parent, err = lockByNumber(ctx, tx, proj.ID, *in.Parent); err != nil {
+				return err
+			}
+		}
+		if in.Supersedes != nil {
+			if pred, err = lockByNumber(ctx, tx, proj.ID, *in.Supersedes); err != nil {
+				return err
+			}
+		}
 		id := s.ids.New()
 		first, repeat, kerr := s.claimRequestKey(ctx, tx, p, key, domain.RequestCreateCard, proj, id, id)
 		if kerr != nil {
@@ -235,7 +248,7 @@ func (s *Service) CreateCard(ctx context.Context, slug string, in apitypes.Creat
 				return err
 			}
 		}
-		c, old, berr := s.buildCard(ctx, tx, p, proj, in, id)
+		c, old, berr := s.buildCard(ctx, tx, p, proj, in, id, parent, pred)
 		if berr != nil {
 			return berr
 		}
@@ -250,6 +263,9 @@ func (s *Service) CreateCard(ctx context.Context, slug string, in apitypes.Creat
 				return rerr
 			}
 			targets = append(targets, t)
+		}
+		if lerr := lockTargets(ctx, tx, targets); lerr != nil {
+			return lerr
 		}
 		created, cerr := tx.CreateCard(ctx, c)
 		if cerr != nil {
@@ -295,6 +311,23 @@ func (s *Service) CreateCard(ctx context.Context, slug string, in apitypes.Creat
 		return apitypes.Card{}, err
 	}
 	return s.lookup(s.store, p).card(ctx, out)
+}
+
+// lockTargets locks the cards a new question blocks, before the new card takes
+// the project's next number, and replaces each with the card as committed now.
+func lockTargets(ctx context.Context, tx Store, targets []domain.Card) error {
+	ids := make([]domain.ID, len(targets))
+	for i, t := range targets {
+		ids[i] = t.ID
+	}
+	locked, err := lockCards(ctx, tx, ids...)
+	if err != nil {
+		return err
+	}
+	for i, t := range targets {
+		targets[i] = locked[t.ID]
+	}
+	return nil
 }
 
 // requireCreateReady holds an agent that files work straight into ready to
@@ -473,6 +506,9 @@ func (s *Service) cardFilters(ctx context.Context, p Principal, f *query.CardFil
 
 // ListCards returns one page of briefs in board order.
 func (s *Service) ListCards(ctx context.Context, slug string, in CardFilterQuery, sortName string, desc bool) (apitypes.CardList, error) {
+	// A blank q is no query; it is decided here once, for the filter, the
+	// snapshot and the cursor alike.
+	in.Query = query.SearchText(in.Query)
 	p, err := s.principal(ctx)
 	if err != nil {
 		return apitypes.CardList{}, err
@@ -503,9 +539,24 @@ func (s *Service) ListCards(ctx context.Context, slug string, in CardFilterQuery
 	if err := s.cardFilters(ctx, p, &f, in, &proj); err != nil {
 		return apitypes.CardList{}, err
 	}
-	cards, remaining, err := s.store.ListCards(ctx, proj.ID, f)
+	var (
+		cards     []domain.Card
+		remaining int
+		ranked    apitypes.Page
+	)
+	err = s.rankedList(ctx, in.Query != "", func(st Store) error {
+		var lerr error
+		if cards, remaining, lerr = st.ListCards(ctx, proj.ID, f); lerr != nil {
+			return fmt.Errorf("list cards: %w", lerr)
+		}
+		if in.Query == "" {
+			return nil
+		}
+		ranked, lerr = s.rankedPage(ctx, st, cardList, domain.SubjectCard, in.Query, rankedCardEdge(cards), remaining)
+		return lerr
+	})
 	if err != nil {
-		return apitypes.CardList{}, fmt.Errorf("list cards: %w", err)
+		return apitypes.CardList{}, err
 	}
 	items, err := s.lookup(s.store, p).briefs(ctx, cards)
 	if err != nil {
@@ -513,9 +564,7 @@ func (s *Service) ListCards(ctx context.Context, slug string, in CardFilterQuery
 	}
 	out := apitypes.CardList{Items: items, Page: page(cardList, cards, cardKeyFor(sortName, desc), remaining)}
 	if in.Query != "" {
-		if out.Page, err = s.rankedPage(ctx, cardList, domain.SubjectCard, in.Query, rankedCardEdge(cards), remaining); err != nil {
-			return apitypes.CardList{}, err
-		}
+		out.Page = ranked
 	}
 	return out, nil
 }
@@ -528,6 +577,9 @@ const (
 // ListAllCards lists cards across the projects the caller can see, newest
 // first, with the project slug on every row.
 func (s *Service) ListAllCards(ctx context.Context, project string, in CardFilterQuery) (apitypes.CardList, error) {
+	// A blank q is no query; it is decided here once, for the filter, the
+	// snapshot and the cursor alike.
+	in.Query = query.SearchText(in.Query)
 	p, err := s.principal(ctx)
 	if err != nil {
 		return apitypes.CardList{}, err
@@ -562,9 +614,24 @@ func (s *Service) ListAllCards(ctx context.Context, project string, in CardFilte
 	if err := s.cardFilters(ctx, p, &f, in, single); err != nil {
 		return apitypes.CardList{}, err
 	}
-	cards, remaining, err := s.store.ListCardsIn(ctx, ids, f)
+	var (
+		cards     []domain.Card
+		remaining int
+		ranked    apitypes.Page
+	)
+	err = s.rankedList(ctx, in.Query != "", func(st Store) error {
+		var lerr error
+		if cards, remaining, lerr = st.ListCardsIn(ctx, ids, f); lerr != nil {
+			return fmt.Errorf("list cards: %w", lerr)
+		}
+		if in.Query == "" {
+			return nil
+		}
+		ranked, lerr = s.rankedPage(ctx, st, allCardList, domain.SubjectCard, in.Query, rankedCardEdge(cards), remaining)
+		return lerr
+	})
 	if err != nil {
-		return apitypes.CardList{}, fmt.Errorf("list cards: %w", err)
+		return apitypes.CardList{}, err
 	}
 	lk := s.lookup(s.store, p)
 	items, err := lk.briefs(ctx, cards)
@@ -578,9 +645,7 @@ func (s *Service) ListAllCards(ctx context.Context, project string, in CardFilte
 	}
 	out := apitypes.CardList{Items: items, Page: page(allCardList, cards, func(c domain.Card) cursor { return idKey(c.ID) }, remaining)}
 	if in.Query != "" {
-		if out.Page, err = s.rankedPage(ctx, allCardList, domain.SubjectCard, in.Query, rankedCardEdge(cards), remaining); err != nil {
-			return apitypes.CardList{}, err
-		}
+		out.Page = ranked
 	}
 	return out, nil
 }
@@ -742,53 +807,71 @@ func (s *Service) resolveAssignee(ctx context.Context, st Store, p Principal, pr
 // user, or an active agent of the org whose owner could act too, with a role
 // there.
 func (s *Service) assignable(ctx context.Context, st Store, orgID domain.ID, ref domain.ActorRef, proj domain.Project) (bool, error) {
-	q := Principal{Actor: ref, OrgID: orgID}
+	_, ok, err := s.standingOf(ctx, st, orgID, ref, "", proj)
+	return ok, err
+}
+
+// standingOf is ref's access to proj as it stands now, acting in session (a
+// chat of an agent). It is false when ref may not act in the org at all: a
+// user who is not active or not a member, an agent that is not active or
+// whose owner cannot lend it anything, or one who has no role in the project.
+func (s *Service) standingOf(ctx context.Context, st Store, orgID domain.ID, ref domain.ActorRef, session string, proj domain.Project) (access, bool, error) {
+	q := Principal{Actor: ref, OrgID: orgID, Session: session}
 	switch ref.Kind {
 	case domain.ActorUser:
 		u, err := st.GetUser(ctx, ref.ID)
 		if errors.Is(err, domain.ErrNotFound) {
-			return false, nil
+			return access{}, false, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("load user: %w", err)
+			return access{}, false, fmt.Errorf("load user: %w", err)
 		}
 		if u.Status != domain.RecordActive {
-			return false, nil
+			return access{}, false, nil
 		}
 	case domain.ActorAgent:
 		a, err := st.GetAgent(ctx, ref.ID)
 		if errors.Is(err, domain.ErrNotFound) {
-			return false, nil
+			return access{}, false, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("load agent: %w", err)
+			return access{}, false, fmt.Errorf("load agent: %w", err)
 		}
 		if a.OrgID != orgID || a.Status != domain.RecordActive {
-			return false, nil
+			return access{}, false, nil
 		}
 		owner, role, gap, err := agentOwner(ctx, st, a)
 		if err != nil || gap != ownerActive {
-			return false, err
+			return access{}, false, err
 		}
 		q.Owner, q.OwnerOrgRole = owner, role
 	default:
-		return false, nil
+		return access{}, false, nil
 	}
 	m, ok, err := orgMember(ctx, st, orgID, ref)
 	if err != nil {
-		return false, err
+		return access{}, false, err
+	}
+	if !ok && ref.Kind == domain.ActorUser {
+		return access{}, false, nil
+	}
+	// The bearer path refuses an agent whose org membership is pending. One
+	// without a membership (m is empty then) may still have a project role.
+	if m.Actor == ref && m.Status == domain.RecordPending {
+		return access{}, false, nil
 	}
 	q.OrgRole, q.HasOrgRole = m.Role, ok
 	if q.IsAgent() {
 		q.OrgRole = min(q.OrgRole, q.OwnerOrgRole)
 		q.OrgRights = m.Rights & domain.RightsHeldBy(q.OwnerOrgRole)
 	}
-	if _, err := s.access(ctx, st, q, proj); errors.Is(err, domain.ErrNotFound) {
-		return false, nil
+	acc, err := s.access(ctx, st, q, proj)
+	if errors.Is(err, domain.ErrNotFound) {
+		return access{}, false, nil
 	} else if err != nil {
-		return false, err
+		return access{}, false, err
 	}
-	return true, nil
+	return acc, true, nil
 }
 
 // dropAssignments clears the assignee on the actor's open cards in projects
@@ -887,9 +970,18 @@ func (s *Service) UpdateCard(ctx context.Context, slug string, number int64, in 
 	if err != nil {
 		return apitypes.Card{}, err
 	}
+	// What only the request decides is prepared before the transaction, which
+	// holds the story's lock: the page is validated and its text extracted here.
+	var pageErr error
+	var pageText string
+	if in.Page != nil {
+		if pageErr = domain.ValidatePage(*in.Page); pageErr == nil && *in.Page != "" {
+			pageText = domain.PageText(*in.Page)
+		}
+	}
 	var out domain.Card
 	err = s.store.WithTx(ctx, func(tx Store) error {
-		proj, a, c, lerr := s.loadCard(ctx, tx, p, slug, number)
+		proj, a, c, dest, lerr := s.loadCardMoving(ctx, tx, p, slug, number, in.Parent)
 		if lerr != nil {
 			return lerr
 		}
@@ -899,25 +991,27 @@ func (s *Service) UpdateCard(ctx context.Context, slug string, number int64, in 
 		if verr := versionCheck(c.Version, in.Version, fmt.Sprintf("card #%d", c.Number)); verr != nil {
 			return verr
 		}
+		// The stored page is read once. Setting the page a card already has,
+		// and nothing else, writes nothing.
+		pageChanged := false
+		if in.Page != nil && pageErr == nil {
+			old, perr := currentCardPage(ctx, tx, c)
+			if perr != nil {
+				return perr
+			}
+			if pageChanged = old != *in.Page; !pageChanged && in.Title == nil && in.Body == nil && textOnly(in) {
+				out = c
+				return nil
+			}
+		}
 		prev := c
-		changed, aerr := s.applyCardEdit(ctx, tx, p, proj, &c, in)
+		changed, aerr := s.applyCardEdit(ctx, tx, p, proj, &c, in, dest)
 		if aerr != nil {
 			return aerr
 		}
-		pageChanged := false
-		var pageErr error
-		if in.Page != nil {
-			pageErr = domain.ValidatePage(*in.Page)
-			if pageErr == nil {
-				old, perr := currentCardPage(ctx, tx, prev)
-				if perr != nil {
-					return perr
-				}
-				if pageChanged = old != *in.Page; pageChanged {
-					c.PageBytes = len(*in.Page)
-					changed = append(changed, "page")
-				}
-			}
+		if pageChanged {
+			c.PageBytes = len(*in.Page)
+			changed = append(changed, "page")
 		}
 		if verr := errors.Join(c.Validate(), pageErr); verr != nil {
 			return verr
@@ -937,7 +1031,7 @@ func (s *Service) UpdateCard(ctx context.Context, slug string, number int64, in 
 		}
 		out = updated
 		if pageChanged {
-			if perr := saveCardPage(ctx, tx, out.ID, *in.Page); perr != nil {
+			if perr := saveCardPageText(ctx, tx, out.ID, *in.Page, pageText); perr != nil {
 				return perr
 			}
 		}
@@ -956,7 +1050,7 @@ func (s *Service) UpdateCard(ctx context.Context, slug string, number int64, in 
 }
 
 // applyCardEdit mutates c from the request and names the fields touched.
-func (s *Service) applyCardEdit(ctx context.Context, tx Store, p Principal, proj domain.Project, c *domain.Card, in apitypes.UpdateCard) ([]string, error) {
+func (s *Service) applyCardEdit(ctx context.Context, tx Store, p Principal, proj domain.Project, c *domain.Card, in apitypes.UpdateCard, dest *domain.Card) ([]string, error) {
 	var changed []string
 	if in.Title != nil {
 		c.Title = strings.TrimSpace(*in.Title)
@@ -991,7 +1085,7 @@ func (s *Service) applyCardEdit(ctx context.Context, tx Store, p Principal, proj
 		changed = append(changed, "lane")
 	}
 	if in.Parent != nil {
-		if err := s.setParent(ctx, tx, c, *in.Parent); err != nil {
+		if err := s.setParent(ctx, tx, c, *in.Parent, dest); err != nil {
 			return nil, err
 		}
 		changed = append(changed, "parent")
@@ -1004,7 +1098,7 @@ func (s *Service) applyCardEdit(ctx context.Context, tx Store, p Principal, proj
 
 // setParent re-parents c under an open story of its project. number 0 clears
 // the parent. Parents are stories and stories have none, so a cycle cannot form. A card in a closed story stays there: its fold names it.
-func (s *Service) setParent(ctx context.Context, tx Store, c *domain.Card, number int64) error {
+func (s *Service) setParent(ctx context.Context, tx Store, c *domain.Card, number int64, dest *domain.Card) error {
 	if c.ParentID != nil {
 		cur, err := tx.GetCard(ctx, *c.ParentID)
 		if err != nil {
@@ -1021,14 +1115,13 @@ func (s *Service) setParent(ctx context.Context, tx Store, c *domain.Card, numbe
 		c.ParentID = nil
 		return nil
 	}
-	parent, err := refCard(ctx, tx, c.ProjectID, number, "parent")
-	if err != nil {
+	if dest == nil {
+		return invalidField("parent", fmt.Sprintf("no card #%d in this project", number))
+	}
+	if err := parentRules(c.Kind, *dest); err != nil {
 		return err
 	}
-	if err := parentRules(c.Kind, parent); err != nil {
-		return err
-	}
-	c.ParentID = &parent.ID
+	c.ParentID = &dest.ID
 	return nil
 }
 

@@ -34,9 +34,6 @@ type Server struct {
 	// DevUIProxy, when set, proxies non-API requests to a Vite dev server
 	// (for example http://localhost:5173) instead of serving the embedded UI.
 	DevUIProxy string `env:"DEV_UI_PROXY"`
-	// CORSOrigins lists browser origins allowed to call the API cross-origin.
-	// Empty means same-origin only, which is the self-host default.
-	CORSOrigins []string `env:"CORS_ORIGINS"`
 	// AuthPassword enables POST /login with a username and password. It is
 	// meant for development and self-hosting; off by default.
 	AuthPassword bool `env:"AUTH_PASSWORD, default=false"`

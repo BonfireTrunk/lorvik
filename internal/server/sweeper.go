@@ -107,6 +107,14 @@ func (s *Service) sweepOnce(ctx context.Context, now time.Time) (int, error) {
 func (s *Service) expireClaim(ctx context.Context, cardID domain.ID, now time.Time) (bool, error) {
 	settled := false
 	err := s.store.WithTx(ctx, func(tx Store) error {
+		settled = false
+		// The card first, then its claim: the order of every request that
+		// writes both (lockorder.go).
+		c, cerr := tx.LockCard(ctx, cardID)
+		gone := errors.Is(cerr, domain.ErrNotFound)
+		if cerr != nil && !gone {
+			return cerr
+		}
 		cl, err := tx.LockExpiredClaim(ctx, cardID, now)
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil
@@ -117,13 +125,9 @@ func (s *Service) expireClaim(ctx context.Context, cardID domain.ID, now time.Ti
 		if err := tx.DeleteClaim(ctx, cardID); err != nil {
 			return fmt.Errorf("delete claim: %w", err)
 		}
-		c, err := tx.GetCard(ctx, cardID)
-		if errors.Is(err, domain.ErrNotFound) {
+		if gone {
 			s.logger.DebugContext(ctx, "claimed card gone during sweep", "card", cardID)
 			return nil
-		}
-		if err != nil {
-			return err
 		}
 		if c.Released(now) {
 			if c, err = tx.UpdateCard(ctx, c, c.Version); err != nil {
@@ -157,7 +161,9 @@ func (s *Service) announceEnding(ctx context.Context, now time.Time) (int, error
 	}
 	announced := 0
 	for _, cl := range claims {
+		wrote := false
 		err := s.store.WithTx(ctx, func(tx Store) error {
+			wrote = false
 			marked, err := tx.MarkClaimEnding(ctx, cl.CardID, cl.ExpiresAt)
 			if err != nil || !marked {
 				return err
@@ -169,7 +175,7 @@ func (s *Service) announceEnding(ctx context.Context, now time.Time) (int, error
 			if err != nil {
 				return err
 			}
-			announced++
+			wrote = true
 			pl := payload(c.Title, "expires_at", cl.ExpiresAt)
 			if cl.Session != "" {
 				pl["session"] = cl.Session
@@ -178,6 +184,9 @@ func (s *Service) announceEnding(ctx context.Context, now time.Time) (int, error
 		})
 		if err != nil {
 			return announced, err
+		}
+		if wrote {
+			announced++
 		}
 	}
 	return announced, nil
@@ -196,7 +205,9 @@ func (s *Service) endGrants(ctx context.Context, now time.Time) (int, error) {
 	}
 	ended := 0
 	for _, g := range grants {
+		wrote := false
 		err := s.store.WithTx(ctx, func(tx Store) error {
+			wrote = false
 			g, err := tx.EndAgentSessionGrant(ctx, g.ProjectID, g.AgentID, g.Session, now)
 			if errors.Is(err, domain.ErrNotFound) {
 				return nil
@@ -212,12 +223,19 @@ func (s *Service) endGrants(ctx context.Context, now time.Time) (int, error) {
 			if err != nil {
 				return fmt.Errorf("load project of chat %s: %w", g.Session, err)
 			}
-			ended++
+			wrote = true
+			holder := Principal{Actor: agent.Ref(), Session: domain.UnpromptedSession, OrgID: proj.OrgID}
+			if err := s.releaseClaimsOfActors(ctx, tx, holder, agent.Ref()); err != nil {
+				return err
+			}
 			return s.emitSession(ctx, tx, agent.Ref(), domain.UnpromptedSession, proj.OrgID, &proj.ID, domain.EventAgentSessionRights, agentSubject(agent.ID),
 				payload(agent.Name, "project", proj.Slug, "session", g.Session, "rights", []string{}, "ended_at", *g.EndsAt))
 		})
 		if err != nil {
 			return ended, err
+		}
+		if wrote {
+			ended++
 		}
 	}
 	return ended, nil

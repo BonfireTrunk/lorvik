@@ -221,11 +221,21 @@ func (s *Store) ListMemberships(ctx context.Context, orgID domain.ID, f query.Me
 	if !f.All {
 		q.add("status > 0")
 	}
+	if !f.InvitationsSentAfter.IsZero() {
+		q.add("NOT (status = 0 AND granted_by_user_id IS NOT NULL AND updated_at <= @sent_after)", "sent_after", f.InvitationsSentAfter)
+	}
 	rows, remaining, err := listKeyset(ctx, s.db, q, "*", "memberships", membershipKeyset, f.Page, memberCursorArgs(f.Cursor))
 	if err != nil {
 		return nil, 0, wrap(op, err)
 	}
 	return mapRows(rows, membershipFromRow), remaining, nil
+}
+
+// WithdrawInvitations removes the pending invitations that user sent in the
+// org for a role above max (0 withdraws all of them).
+func (s *Store) WithdrawInvitations(ctx context.Context, orgID, user domain.ID, max domain.Role, now time.Time) error {
+	err := s.q.WithdrawInvitations(ctx, sqlcgen.WithdrawInvitationsParams{OrgID: int64(orgID), GrantedByUserID: idPtr(&user), Max: int16(max), Now: now})
+	return wrap("withdraw invitations", err)
 }
 
 // ListMembershipsForActor returns the alive memberships of one actor.

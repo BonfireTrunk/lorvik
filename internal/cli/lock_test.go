@@ -257,6 +257,30 @@ func TestLockRunAcquiresRunsAndReleases(t *testing.T) {
 	}
 }
 
+// lock run holds the lock for its command alone; a plain lock renews.
+func TestLockRunAsksForAnExclusiveLockAndLockDoesNot(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"lock", "run", "schema", "-m", "x", "--", "true"}, true},
+		{[]string{"lock", "schema", "-m", "x"}, false},
+	} {
+		t.Run(tt.args[1], func(t *testing.T) {
+			t.Parallel()
+			var rec recorder
+			h := newHarness(t, serve(t, lockRunRoutes(&rec, reply(200, fixtureLock()))))
+			if err := h.run(t, tt.args...); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(rec.last(t, "PUT /api/v1/locks/schema").Body, `"exclusive":true`); got != tt.want {
+				t.Errorf("exclusive sent = %v, want %v (body %s)", got, tt.want, rec.last(t, "PUT /api/v1/locks/schema").Body)
+			}
+		})
+	}
+}
+
 func TestLockRunExitsWithTheCommandsCodeAndReleases(t *testing.T) {
 	t.Parallel()
 	var rec recorder

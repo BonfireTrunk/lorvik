@@ -11,9 +11,11 @@ import (
 // parseTOML reads the flat subset of TOML the config files use: `key = "value"`
 // lines, `#` comments and blank lines. Reading stops at the first table
 // header, so a table's entries never read as root keys. A bare true or false
-// is read as that word, so a switch written without quotes still counts;
-// other non-string values are skipped so a richer file written by hand does
-// not break the CLI.
+// is read as that word, so a switch written without quotes still counts. Any
+// other bare value (a number, an array) is kept as its text, so a key that is
+// present with a value the CLI does not understand never reads as absent: a
+// privacy switch must fail closed. A richer file written by hand does not
+// break the CLI, which only looks keys up by name.
 func parseTOML(r io.Reader) (map[string]string, error) {
 	out := map[string]string{}
 	sc := bufio.NewScanner(r)
@@ -48,9 +50,8 @@ func parseTOML(r io.Reader) (map[string]string, error) {
 			}
 			out[strings.TrimSpace(key)] = val[1 : end+1]
 		default:
-			if word, _, _ := strings.Cut(val, "#"); strings.TrimSpace(word) == "true" || strings.TrimSpace(word) == "false" {
-				out[strings.TrimSpace(key)] = strings.TrimSpace(word)
-			}
+			word, _, _ := strings.Cut(val, "#")
+			out[strings.TrimSpace(key)] = strings.TrimSpace(word)
 		}
 	}
 	if err := sc.Err(); err != nil {

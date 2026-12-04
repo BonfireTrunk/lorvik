@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -76,7 +77,7 @@ func (c *Client) GetCardPage(ctx context.Context, slug string, n int64) (apitype
 func (c *Client) CreateCard(ctx context.Context, slug string, in apitypes.CreateCard) (apitypes.Card, error) {
 	var out apitypes.Card
 	err := c.do(ctx, http.MethodPost, "/projects/"+seg(slug)+"/cards", in, &out)
-	return out, err
+	return acknowledged(out, err, "create card")
 }
 
 // UpdateCard calls PATCH /projects/{slug}/cards/{number}.
@@ -90,7 +91,7 @@ func (c *Client) UpdateCard(ctx context.Context, slug string, n int64, in apityp
 func (c *Client) TransitionCard(ctx context.Context, slug string, n int64, in apitypes.TransitionCard) (apitypes.Card, error) {
 	var out apitypes.Card
 	err := c.do(ctx, http.MethodPost, cardPath(slug, n, "/transition"), in, &out)
-	return out, err
+	return acknowledged(out, err, "transition card")
 }
 
 func (c *Client) claimOp(ctx context.Context, slug string, n int64, op string, in apitypes.ClaimCard) (apitypes.Card, error) {
@@ -170,7 +171,11 @@ func (c *Client) ListComments(ctx context.Context, slug string, n int64, p Histo
 
 // CreateComment calls POST .../comments.
 func (c *Client) CreateComment(ctx context.Context, slug string, n int64, body string) (apitypes.Comment, error) {
-	return call[apitypes.Comment](ctx, c, http.MethodPost, cardPath(slug, n, "/comments"), apitypes.CreateComment{Body: body})
+	out, err := call[apitypes.Comment](ctx, c, http.MethodPost, cardPath(slug, n, "/comments"), apitypes.CreateComment{Body: body})
+	if err == nil && out.ID == "" {
+		return apitypes.Comment{}, fmt.Errorf("create comment: the server answered without a comment")
+	}
+	return out, err
 }
 
 func cardFilterValues(p apitypes.CardFilter) url.Values {
@@ -209,4 +214,14 @@ func (c *Client) UnsubscribeCard(ctx context.Context, slug string, n int64) erro
 // ListSubscriptions calls GET /me/subscriptions: the cards the calling chat is subscribed to.
 func (c *Client) ListSubscriptions(ctx context.Context) (apitypes.SubscriptionList, error) {
 	return call[apitypes.SubscriptionList](ctx, c, http.MethodGet, "/me/subscriptions", nil)
+}
+
+// acknowledged is the one check of a card a write returns: a success whose
+// answer lacks the card's id or number is not an acknowledgement, and a queued
+// write must not be settled by it.
+func acknowledged(c apitypes.Card, err error, what string) (apitypes.Card, error) {
+	if err == nil && (c.ID == "" || c.Number <= 0) {
+		return apitypes.Card{}, fmt.Errorf("%s: the server answered without a card id and number", what)
+	}
+	return c, err
 }

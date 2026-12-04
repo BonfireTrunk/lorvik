@@ -86,6 +86,10 @@ func FormatError(err error, getenv func(string) string) string {
 		b.Reset()
 		b.WriteString("lorvik: " + apiMessage(ae))
 		for _, f := range ae.Errors {
+			if f.Field == "" {
+				fmt.Fprintf(&b, "\n  %s", f.Message)
+				continue
+			}
 			fmt.Fprintf(&b, "\n  %s: %s", f.Field, f.Message)
 		}
 		if ae.Status == http.StatusConflict && ae.CurrentVersion > 0 {
@@ -105,7 +109,7 @@ func FormatError(err error, getenv func(string) string) string {
 			}
 		}
 	}
-	return b.String()
+	return Clean(b.String())
 }
 
 func apiMessage(ae *client.APIError) string {

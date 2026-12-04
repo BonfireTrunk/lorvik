@@ -50,7 +50,8 @@ func lockExpiredEvent(l domain.Lock) map[string]any {
 // AcquireLock takes the named lock for the caller. Any caller with the member
 // role in the org or in some project may take one. A lapsed lock is taken over
 // in place; the caller's own live lock in the same session is renewed with the
-// new purpose and writes no event; anyone else's live lock is a 409.
+// new purpose and writes no event, unless the call is exclusive; anyone else's
+// live lock is a 409.
 func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.AcquireLock) (apitypes.Lock, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -104,7 +105,7 @@ func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.Acqu
 		case err != nil:
 			return fmt.Errorf("load lock %q: %w", name, err)
 		case cur.Expired(now):
-			if err := s.emit(ctx, tx, cur.Holder, p.OrgID, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur)); err != nil {
+			if err := s.emitSession(ctx, tx, cur.Holder, domain.UnpromptedSession, p.OrgID, nil, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur)); err != nil {
 				return err
 			}
 			// A takeover is a new lease with its own id, so a release aimed at the lapsed one cannot reach it.
@@ -114,7 +115,7 @@ func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.Acqu
 			if err := tx.InsertLock(ctx, next); err != nil {
 				return fmt.Errorf("take over lock %q: %w", name, err)
 			}
-		case cur.HeldBy(p.Actor, p.Session):
+		case cur.HeldBy(p.Actor, p.Session) && !in.Exclusive:
 			next.ID, next.AcquiredAt = cur.ID, cur.AcquiredAt
 			if err := tx.UpdateLockHolder(ctx, next); err != nil {
 				return fmt.Errorf("renew lock %q: %w", name, err)
@@ -126,9 +127,6 @@ func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.Acqu
 		}
 		out = next
 		pl := map[string]any{"name": name, "purpose": in.Purpose, "ttl": int(ttl / time.Second)}
-		if in.Card != nil {
-			pl["card"] = *in.Card
-		}
 		return s.emitP(ctx, tx, p, nil, domain.EventLockAcquired, lockSubject(next), pl)
 	})
 	if err != nil {
@@ -325,6 +323,13 @@ func (l *lookup) lock(ctx context.Context, k domain.Lock) (apitypes.Lock, error)
 	if err != nil {
 		return apitypes.Lock{}, fmt.Errorf("load card of lock %q: %w", k.Name, err)
 	}
+	if l.readable != nil {
+		// The lock is org-wide, the card it names is not: a reader of other
+		// projects gets neither the project nor the number.
+		if ok, err := l.readable(ctx, c.ProjectID); err != nil || !ok {
+			return out, err
+		}
+	}
 	slug, err := l.projectSlug(ctx, c.ProjectID)
 	if err != nil {
 		return apitypes.Lock{}, err
@@ -359,6 +364,7 @@ func (s *Service) sweepLocks(ctx context.Context, now time.Time) (int, error) {
 func (s *Service) expireLock(ctx context.Context, l domain.Lock, now time.Time) (bool, error) {
 	done := false
 	err := s.store.WithTx(ctx, func(tx Store) error {
+		done = false
 		cur, err := tx.GetLock(ctx, l.OrgID, l.Name)
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil
@@ -373,7 +379,7 @@ func (s *Service) expireLock(ctx context.Context, l domain.Lock, now time.Time) 
 			return fmt.Errorf("delete lock %q: %w", cur.Name, err)
 		}
 		done = true
-		return s.emit(ctx, tx, cur.Holder, cur.OrgID, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur))
+		return s.emitSession(ctx, tx, cur.Holder, domain.UnpromptedSession, cur.OrgID, nil, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur))
 	})
 	return done, err
 }

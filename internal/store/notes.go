@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -82,7 +81,7 @@ func (s *Store) ListNotes(ctx context.Context, orgID domain.ID, f query.NoteFilt
 	}
 	q.addRange("n.created_at", "created", f.Created)
 	q.addRange("n.updated_at", "updated", f.Updated)
-	if query := strings.TrimSpace(f.Query); query != "" {
+	if query := query.SearchText(f.Query); query != "" {
 		q.add(noteMatch, "query", query)
 		var after pgx.NamedArgs
 		if f.Cursor != nil {

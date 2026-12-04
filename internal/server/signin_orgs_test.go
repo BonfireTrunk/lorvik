@@ -37,6 +37,7 @@ func (e *ghEnv) place(u domain.User, org domain.Org, state string) {
 		m.Status = domain.RecordActive
 	case openInvited:
 		m.GrantedBy = &e.admin.ID
+		_, _ = e.fs.PutMembership(context.Background(), domain.Membership{OrgID: org.ID, Actor: e.admin, Role: domain.RoleAdmin, Status: domain.RecordActive, CreatedAt: t0, UpdatedAt: t0})
 	case openRequested:
 		m.Role = domain.RoleViewer
 	}

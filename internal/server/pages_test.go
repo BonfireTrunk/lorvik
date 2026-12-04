@@ -296,3 +296,26 @@ func TestPageRoutesTakeALargerBodyThanOtherRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingTheSamePageAloneWritesNothing(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	c := e.newCard(agentSecret, apitypes.CreateCard{Title: "t", Page: pageOne})
+	events := len(e.eventTypes())
+
+	got := call[apitypes.Card](e, agentSecret, http.MethodPatch, cardPathOf(c.Number, ""), apitypes.UpdateCard{Version: c.Version, Page: new(pageOne)}, http.StatusOK)
+	if got.Version != c.Version || len(e.eventTypes()) != events {
+		t.Errorf("card after the same page = v%d with %d events, want v%d and %d: nothing changed", got.Version, len(e.eventTypes()), c.Version, events)
+	}
+
+	n := call[apitypes.Note](e, agentSecret, http.MethodPost, "/notes", apitypes.CreateNote{Project: "lorvik", Slug: "same", Title: "same", Page: pageOne}, http.StatusCreated)
+	events = len(e.eventTypes())
+	gotNote := call[apitypes.Note](e, agentSecret, http.MethodPatch, "/notes/same?project=lorvik", apitypes.UpdateNote{Version: n.Version, Page: new(pageOne)}, http.StatusOK)
+	if gotNote.Version != n.Version || len(e.eventTypes()) != events {
+		t.Errorf("note after the same page = v%d with %d events, want v%d and %d", gotNote.Version, len(e.eventTypes()), n.Version, events)
+	}
+	revs := call[[]apitypes.NoteRevision](e, agentSecret, http.MethodGet, "/notes/same/revisions?project=lorvik", nil, http.StatusOK)
+	if len(revs) != 0 {
+		t.Errorf("note revisions = %d, want none for an edit that changed nothing", len(revs))
+	}
+}
