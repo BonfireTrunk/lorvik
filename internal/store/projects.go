@@ -32,6 +32,16 @@ func (s *Store) GetProject(ctx context.Context, id domain.ID) (domain.Project, e
 	return projectFromRow(row), nil
 }
 
+// LockProject takes the project's row lock until the transaction ends and
+// returns the project as committed now.
+func (s *Store) LockProject(ctx context.Context, id domain.ID) (domain.Project, error) {
+	row, err := s.q.LockProject(ctx, int64(id))
+	if err != nil {
+		return domain.Project{}, wrap("lock project", err)
+	}
+	return projectFromRow(row), nil
+}
+
 // GetProjectBySlug resolves a slug within an org.
 func (s *Store) GetProjectBySlug(ctx context.Context, orgID domain.ID, slug string) (domain.Project, error) {
 	row, err := s.q.GetProjectBySlug(ctx, sqlcgen.GetProjectBySlugParams{OrgID: int64(orgID), Slug: slug})

@@ -10,8 +10,10 @@ import (
 
 // markSeen records that the caller has just written on or opened the card.
 // The mark is a fresh id rather than a comment id so it also covers comments
-// that land between the caller's read and this write. It raises no event:
-// reading is not activity other actors need to hear about.
+// that land between the caller's read and this write. The caller holds the
+// card's lock, as a commenter does while it makes its comment id, so every
+// comment committed before the mark is below it and every one after is above.
+// It raises no event: reading is not activity other actors need to hear about.
 func (s *Service) markSeen(ctx context.Context, tx Store, p Principal, c domain.Card) error {
 	r := domain.CardRead{CardID: c.ID, ProjectID: c.ProjectID, Actor: p.Actor, SeenID: s.ids.New()}
 	if err := tx.MarkCardSeen(ctx, r); err != nil {
@@ -27,7 +29,7 @@ func (s *Service) MarkCardSeen(ctx context.Context, slug string, number int64) e
 		return err
 	}
 	return s.store.WithTx(ctx, func(tx Store) error {
-		_, _, c, lerr := s.loadCard(ctx, tx, p, slug, number)
+		_, _, c, lerr := s.loadCardAlone(ctx, tx, p, slug, number)
 		if lerr != nil {
 			return lerr
 		}
@@ -59,7 +61,9 @@ func (s *Service) MarkRepliesSeen(ctx context.Context, slug string) error {
 				return fmt.Errorf("list replies: %w", err)
 			}
 			for _, r := range rs {
-				if err := tx.MarkCardSeen(ctx, domain.CardRead{CardID: r.Comment.CardID, ProjectID: proj.ID, Actor: p.Actor, SeenID: s.ids.New()}); err != nil {
+				// The newest comment the read listed, not a fresh id: a comment
+				// still uncommitted here must stay unseen.
+				if err := tx.MarkCardSeen(ctx, domain.CardRead{CardID: r.Comment.CardID, ProjectID: proj.ID, Actor: p.Actor, SeenID: r.Comment.ID}); err != nil {
 					return fmt.Errorf("mark card %s seen: %w", r.Comment.CardID, err)
 				}
 			}

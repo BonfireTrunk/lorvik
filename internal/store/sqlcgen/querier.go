@@ -196,6 +196,9 @@ type Querier interface {
 	// active, each membership row locked in id order, so two owners leaving at
 	// once see each other's leave and one of them is refused.
 	LockOrgOwners(ctx context.Context, arg LockOrgOwnersParams) ([]Membership, error)
+	// Taken before a project is read for an edit, so two edits apply one after
+	// the other, each to what the first wrote.
+	LockProject(ctx context.Context, id int64) (Project, error)
 	// FOR UPDATE serializes rotation, revocation and reuse handling of one token,
 	// so none of them writes over another's decision from a stale read.
 	LockToken(ctx context.Context, id int64) (Token, error)

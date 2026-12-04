@@ -249,6 +249,36 @@ func (q *Queries) ListProjects(ctx context.Context, orgID int64) ([]Project, err
 	return items, nil
 }
 
+const lockProject = `-- name: LockProject :one
+SELECT id, org_id, slug, name, description, visibility, concurrency, scope, lease_seconds, next_card_number, created_by_kind, created_by_id, status, agent_join, created_at, updated_at FROM projects WHERE id = $1 FOR UPDATE
+`
+
+// Taken before a project is read for an edit, so two edits apply one after
+// the other, each to what the first wrote.
+func (q *Queries) LockProject(ctx context.Context, id int64) (Project, error) {
+	row := q.db.QueryRow(ctx, lockProject, id)
+	var i Project
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.Slug,
+		&i.Name,
+		&i.Description,
+		&i.Visibility,
+		&i.Concurrency,
+		&i.Scope,
+		&i.LeaseSeconds,
+		&i.NextCardNumber,
+		&i.CreatedByKind,
+		&i.CreatedByID,
+		&i.Status,
+		&i.AgentJoin,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const nextCardNumber = `-- name: NextCardNumber :one
 UPDATE projects SET next_card_number = next_card_number + 1
 WHERE id = $1

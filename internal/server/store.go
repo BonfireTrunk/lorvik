@@ -196,6 +196,9 @@ type ProjectStore interface {
 	UpdateProject(ctx context.Context, p domain.Project) (domain.Project, error)
 	// CountCards returns per-status counts plus the open question count.
 	CountCards(ctx context.Context, projectID domain.ID) (query.CardCounts, error)
+	// LockProject takes the project's row lock until the transaction ends and
+	// returns the project as committed now.
+	LockProject(ctx context.Context, id domain.ID) (domain.Project, error)
 	// CountOpenQuestionsBy counts the open questions the actor asked.
 	CountOpenQuestionsBy(ctx context.Context, projectID domain.ID, actor domain.ActorRef) (int, error)
 }

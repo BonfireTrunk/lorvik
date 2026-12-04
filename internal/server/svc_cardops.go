@@ -93,6 +93,20 @@ func (s *Service) claimFor(ctx context.Context, tx Store, p Principal, a access,
 	return cl, existing, nil
 }
 
+// requireUnblocked is the 409 for starting a card that an open card still
+// blocks. Claiming and moving a card to working both start work, and both ask.
+func requireUnblocked(ctx context.Context, tx Store, c domain.Card) error {
+	blockers, err := tx.ListBlockers(ctx, c.ID)
+	if err != nil {
+		return fmt.Errorf("list blockers: %w", err)
+	}
+	if len(blockers) > 0 {
+		return withHint(fmt.Errorf("%w: card #%d is blocked by #%d: %s", domain.ErrInvalidTransition, c.Number, blockers[0].Number, blockers[0].Title),
+			"resolve or answer the blocker first, or pick another card with `lorvik next`")
+	}
+	return nil
+}
+
 // holder names a claim's holder for refusals; the session tells apart the
 // chats that share one agent token.
 func holder(cl domain.Claim) string {
@@ -144,13 +158,8 @@ func (s *Service) Claim(ctx context.Context, slug string, number, version int64,
 		if err := s.agentOnQuestion(ctx, tx, p, *c, domain.StatusWorking); err != nil {
 			return err
 		}
-		blockers, err := tx.ListBlockers(ctx, c.ID)
-		if err != nil {
-			return fmt.Errorf("list blockers: %w", err)
-		}
-		if len(blockers) > 0 {
-			return withHint(fmt.Errorf("%w: card #%d is blocked by #%d: %s", domain.ErrInvalidTransition, c.Number, blockers[0].Number, blockers[0].Title),
-				"resolve or answer the blocker first, or pick another card with `lorvik next`")
+		if err := requireUnblocked(ctx, tx, *c); err != nil {
+			return err
 		}
 		if c.Status == domain.StatusBacklog {
 			return withHint(fmt.Errorf("%w: card #%d is still in the backlog", domain.ErrInvalidTransition, c.Number),
@@ -502,10 +511,25 @@ func closeStory(c domain.Card, children []domain.Card, in apitypes.TransitionCar
 // releasing their claims. They take the story's reason, except that a
 // duplicate story's children are obsolete (they duplicate nothing, and a
 // duplicate drop needs a survivor), and a proposed decision cannot be dropped
-// as obsolete; it is rejected.
+// as obsolete; it is rejected. All of them are locked and dropped first; the
+// cards outside the story that they blocked are released after, so a child
+// that blocked another child is not written twice.
 func (s *Service) dropChildren(ctx context.Context, tx Store, p Principal, story domain.Card, open []domain.Card, reason domain.DropReason) error {
 	now := s.now()
-	for _, ch := range open {
+	ids := make([]domain.ID, len(open))
+	for i, ch := range open {
+		ids[i] = ch.ID
+	}
+	locked, err := lockCards(ctx, tx, ids...)
+	if err != nil {
+		return err
+	}
+	var dropped []domain.Card
+	for _, listed := range open {
+		ch := locked[listed.ID]
+		if !ch.Status.Open() {
+			continue
+		}
 		r := reason
 		switch {
 		case ch.Kind == domain.KindDecision:
@@ -527,11 +551,9 @@ func (s *Service) dropChildren(ctx context.Context, tx Store, p Principal, story
 		if err := s.emitStatusChanged(ctx, tx, p, updated, from, "drop_reason", r.String(), "cascade_of", story.Number); err != nil {
 			return err
 		}
-		if err := s.unblockDependents(ctx, tx, p, updated); err != nil {
-			return err
-		}
+		dropped = append(dropped, updated)
 	}
-	return nil
+	return s.unblockDependentsOf(ctx, tx, p, dropped)
 }
 
 // emitCardFolded records that the card was folded into the document at into.
@@ -597,6 +619,9 @@ func (s *Service) Transition(ctx context.Context, slug string, number int64, in 
 		}
 		if to == domain.StatusWorking {
 			if err := notWorked(*c); err != nil {
+				return err
+			}
+			if err := requireUnblocked(ctx, tx, *c); err != nil {
 				return err
 			}
 		}

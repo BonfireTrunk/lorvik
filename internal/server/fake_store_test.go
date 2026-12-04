@@ -883,6 +883,10 @@ func (f *fakeStore) CountCards(_ context.Context, projectID domain.ID) (query.Ca
 	return out, nil
 }
 
+func (f *fakeStore) LockProject(ctx context.Context, id domain.ID) (domain.Project, error) {
+	return f.GetProject(ctx, id)
+}
+
 func (f *fakeStore) CountOpenQuestionsBy(_ context.Context, projectID domain.ID, actor domain.ActorRef) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

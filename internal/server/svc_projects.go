@@ -218,6 +218,10 @@ func (s *Service) UpdateProject(ctx context.Context, slug string, in apitypes.Up
 			return err
 		}
 		role = a.role
+		proj, perr = tx.LockProject(ctx, proj.ID)
+		if perr != nil {
+			return fmt.Errorf("lock project: %w", perr)
+		}
 		typ := domain.EventProjectUpdated
 		if in.Name != nil {
 			proj.Name = strings.TrimSpace(*in.Name)
