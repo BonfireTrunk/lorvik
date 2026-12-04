@@ -194,7 +194,15 @@ func (a *app) client() (*client.Client, error) {
 		c, err = a.f.Client()
 	} else {
 		if s.Agent != nil {
-			s, err = a.agentToken(a.cmdContext(), s, "")
+			// The destination is checked against the login's server before the
+			// agent is registered or renewed, so a mismatch fails with the usual
+			// message and nothing is sent or queued.
+			probe := s
+			probe.Token = "x"
+			_, err = probe.credential()
+			if err == nil {
+				s, err = a.agentToken(a.cmdContext(), s, "")
+			}
 		}
 		if err == nil {
 			a.agent = s.Agent

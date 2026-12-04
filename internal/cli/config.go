@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -45,6 +46,9 @@ type Settings struct {
 	// LoginID names the sign-in that saved Token in the user config (loginIDKey);
 	// empty for a config written before sign-ins recorded one.
 	LoginID string
+	// Stored is the config file Token and the inbox cursors live in, as read
+	// with the credential.
+	Stored map[string]string
 	// APIURLFrom names where APIURL came from, for messages.
 	APIURLFrom string
 	// Binding is the .lorvik.toml that supplied values, if any.
@@ -76,6 +80,7 @@ func Resolve(fl Flags, getenv func(string) string, cwd string) (Settings, error)
 		Token:        first(envToken, user["token"]),
 		Project:      first(fl.Project, getenv("LORVIK_PROJECT"), bound["project"]),
 		LoginID:      user[loginIDKey],
+		Stored:       user,
 		TokenFromEnv: envToken != "",
 		TokenServer:  first(user["api_url"], fl.APIURL, envURL, defaultAPIURL),
 		Binding:      bindPath,
@@ -299,57 +304,52 @@ func writeFileAtomic(path string, data []byte) error {
 	return writeFileAtomicMode(path, data, 0o600, false)
 }
 
-// writeFileAtomicMode is writeFileAtomic with the file's permissions. With
-// keepMode an existing regular file keeps its own mode and a new one gets perm
-// as the umask leaves it, as a plain write would; without it the file gets
-// exactly perm. The rename replaces whatever stands at path, a symbolic link
-// included, and never writes through it.
+// writeFileAtomicMode is writeFileAtomic with the file's permissions. The
+// replacement is created exclusively under a unique name, so the umask applies
+// at creation as for a plain write. With keepMode, replacing a regular file
+// gives the replacement that file's mode; without it the file gets exactly
+// perm. The rename replaces whatever stands at path, a symbolic link included,
+// and never writes through it.
 func writeFileAtomicMode(path string, data []byte, perm os.FileMode, keepMode bool) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
-	if err != nil {
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+	fail := func(err error) error { return fmt.Errorf("write %s: %w", filepath.Base(path), err) }
+	prefix := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"-")
+	var tmp *os.File
+	for {
+		var err error
+		tmp, err = os.OpenFile(prefix+strconv.FormatUint(rand.Uint64(), 10), os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return fail(err)
+		}
 	}
 	defer os.Remove(tmp.Name())
+	chmod := !keepMode
 	if keepMode {
-		perm = modeFor(path, perm)
+		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
+			perm, chmod = fi.Mode().Perm(), true
+		}
 	}
-	if err := tmp.Chmod(perm); err != nil {
-		tmp.Close()
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+	if chmod {
+		if err := tmp.Chmod(perm); err != nil {
+			tmp.Close()
+			return fail(err)
+		}
 	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+		return fail(err)
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+		return fail(err)
 	}
 	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+		return fail(err)
 	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
+		return fail(err)
 	}
 	return nil
-}
-
-// modeFor is the mode a rewritten file at path gets: its own when it is a
-// regular file, else perm as the process's umask leaves it, which a probe file
-// shows without touching the process-wide mask.
-func modeFor(path string, perm os.FileMode) os.FileMode {
-	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
-		return fi.Mode().Perm()
-	}
-	probe := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"-mode-probe")
-	f, err := os.OpenFile(probe, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return perm
-	}
-	defer os.Remove(probe)
-	defer f.Close()
-	if fi, err := f.Stat(); err == nil {
-		return fi.Mode().Perm()
-	}
-	return perm
 }

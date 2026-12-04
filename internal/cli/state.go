@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -126,20 +127,21 @@ func sessionCursorKey(secret, label string) string {
 // read). A session without a key of its own starts from the token-only
 // cursor, so introducing labels never re-reads history.
 func (a *app) storedCursor(secret, label string) string {
+	if a.sign == nil {
+		return ""
+	}
+	// What was read with the credential, under the token it came with: a
+	// rotation or an agent renewal since moved the keys in the file, and the
+	// project binding is not read again.
+	st := a.sign.settings
+	secret = cmp.Or(st.Token, secret)
 	key := sessionCursorKey(secret, label)
-	if key == "" || a.sign == nil {
+	if key == "" {
 		return ""
 	}
-	// The file the credential came from, by the path the snapshot holds: the
-	// project binding is not read again, and a file that holds another
-	// sign-in has no cursor for this one.
-	m, err := readTOMLFile(a.sign.settings.ConfigPath)
-	if err != nil || (!a.sign.settings.TokenFromEnv && !a.sign.holds(m)) {
-		return ""
-	}
-	v, ok := m[key]
+	v, ok := st.Stored[key]
 	if !ok {
-		v = m[cursorKey(secret)]
+		v = st.Stored[cursorKey(secret)]
 	}
 	id, _, _ := splitCursor(v)
 	return id

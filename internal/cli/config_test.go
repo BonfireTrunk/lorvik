@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -103,8 +104,8 @@ func TestResolvePrecedence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got.Binding, got.APIURLFrom = "", ""
-			if got != tt.want {
+			got.Binding, got.APIURLFrom, got.Stored = "", "", nil
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Resolve = %+v, want %+v", got, tt.want)
 			}
 		})

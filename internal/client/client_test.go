@@ -695,15 +695,20 @@ func TestRedirectThatChangesAWriteIntoAReadIsRefused(t *testing.T) {
 	}
 }
 
-func TestCreateCardWithoutACardInTheAnswerIsAnError(t *testing.T) {
+// Each half of the acknowledgement counts on its own, for a create and for a
+// transition.
+func TestCardAnswerNeedsAnIDAndANumber(t *testing.T) {
 	t.Parallel()
-	for _, body := range []string{`{"items":[]}`, `{"number":7}`, `{"id":"5","number":-1}`} {
+	for _, body := range []string{`{"items":[]}`, `{"number":7}`, `{"id":"5"}`, `{"id":"5","number":-1}`} {
 		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(body))
 		}, "secret")
 		if _, err := c.CreateCard(t.Context(), "lorvik", apitypes.CreateCard{Title: "t"}); err == nil {
-			t.Errorf("CreateCard succeeded on %s, which holds no card with an id and a number", body)
+			t.Errorf("CreateCard succeeded on %s", body)
+		}
+		if _, err := c.TransitionCard(t.Context(), "lorvik", 7, apitypes.TransitionCard{}); err == nil {
+			t.Errorf("TransitionCard succeeded on %s", body)
 		}
 	}
 }

@@ -107,7 +107,7 @@ func (s Settings) asAgent(id agentIdentity) (Settings, error) {
 		s.Token, id.ID, id.Joined = file["token"], file["agent_id"], splitList(file["joined"])
 		id.Expires, _ = time.Parse(time.RFC3339, file["token_expires_at"])
 	}
-	s.ConfigPath, s.Agent = id.Path, &id
+	s.ConfigPath, s.Agent, s.Stored = id.Path, &id, file
 	return s, nil
 }
 
@@ -130,6 +130,12 @@ func (a *app) agentToken(ctx context.Context, s Settings, refused string) (Setti
 	}
 	var fresh map[string]string
 	err := editConfig(id.Path, func(cur map[string]string) (map[string]string, error) {
+		// Under the file's lock, before a cached token is accepted or one is
+		// made: another account may have signed in and set up its own agent
+		// here since this process took its sign-in.
+		if err := a.resumeSignIn(); err != nil {
+			return nil, err
+		}
 		ours := sameServer(cur["api_url"], id.LoginServer) && cur[loginIDKey] == id.LoginID
 		if exp, _ := time.Parse(time.RFC3339, cur["token_expires_at"]); ours && cur["token"] != "" && cur["token"] != refused && now.Add(renewBefore).Before(exp) {
 			fresh = cur
@@ -166,9 +172,6 @@ func (a *app) renewAgent(ctx context.Context, c *client.Client) error {
 	if id == nil || a.f.Time().Add(renewBefore).Before(id.Expires) {
 		return nil
 	}
-	if err := a.resumeSignIn(); err != nil {
-		return err
-	}
 	s, err := a.agentToken(ctx, Settings{Token: c.Token(), Agent: id}, "")
 	if err != nil {
 		return err
@@ -181,9 +184,6 @@ func (a *app) renewAgent(ctx context.Context, c *client.Client) error {
 // refused is replaced even when this machine's clock, perhaps behind the
 // server's, says it is fresh.
 func (a *app) renewRefused(ctx context.Context, refused string) (string, error) {
-	if err := a.resumeSignIn(); err != nil {
-		return "", err
-	}
 	s, err := a.agentToken(ctx, Settings{Agent: a.agent}, refused)
 	return s.Token, err
 }

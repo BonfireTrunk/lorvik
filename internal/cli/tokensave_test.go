@@ -581,21 +581,103 @@ func TestFailedAgentSetupQueuesUnderTheOriginalSignIn(t *testing.T) {
 	}
 }
 
+// B signs in and has its agent while A's registration is in flight; A's
+// registration then fails. A's write is neither queued as B nor sent.
 func TestFailedSetupOfAnUnknownAgentQueuesNothing(t *testing.T) {
 	t.Parallel()
-	var regs atomic.Int32
-	regs.Store(5)
-	s := &agentServer{t: t, registerDown: &regs}
-	h := newAgentHarness(t, s)
-	err := h.run(t, "comment", "7", "-m", "x")
-	if err == nil {
+	var h *harness
+	s := &agentServer{t: t, registerHook: func(w http.ResponseWriter, r *http.Request) {
+		h.setConfigFromHandler(t, map[string]string{"token": "lvk_u_B", "login_id": "org-b"})
+		if err := os.WriteFile(filepath.Join(h.xdg, "lorvik", "agents", "claude-code@box.toml"),
+			[]byte("api_url = \""+h.configMap(t)["api_url"]+"\"\nagent_id = \"99\"\ntoken = \"lvk_a_B\"\nlogin_id = \"org-b\"\ntoken_expires_at = \"2099-01-01T00:00:00Z\"\n"), 0o600); err != nil {
+			t.Error(err)
+		}
+		problem(503, apitypes.Problem{Title: "down"})(w, r)
+	}}
+	h = newAgentHarness(t, s)
+	if err := os.MkdirAll(filepath.Join(h.xdg, "lorvik", "agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.run(t, "comment", "7", "-m", "x"); err == nil {
 		t.Fatal("comment succeeded while the agent could not be registered")
 	}
-	if _, statErr := os.Stat(filepath.Join(h.xdg, "..")); statErr == nil {
-		entries, _ := filepath.Glob(filepath.Join(h.env["XDG_STATE_HOME"], "lorvik", "outbox", "*", "*"))
-		if len(entries) != 0 {
-			t.Errorf("queue files = %v, want nothing queued for an agent with no id", entries)
+	if files, _ := filepath.Glob(filepath.Join(h.env["XDG_STATE_HOME"], "lorvik", "outbox", "*", "*")); len(files) != 0 {
+		t.Errorf("queue files = %v, want nothing queued for A's write", files)
+	}
+}
+
+// B signs in and registers its agent between A's snapshot and A's lock on the
+// agent file: A ends with exit 5 and B's file is as B left it.
+func TestAccountSwitchBeforeTheAgentLockLeavesTheNewAgentFileAlone(t *testing.T) {
+	t.Parallel()
+	s := &agentServer{t: t, join: apitypes.JoinResult{Project: "p", Status: "member"}}
+	h := newAgentHarness(t, s)
+	agentFile := filepath.Join(h.xdg, "lorvik", "agents", "claude-code@box.toml")
+	url := h.configMap(t)["api_url"]
+	write(t, agentFile, "api_url = \""+url+"\"\nagent_id = \"77\"\ntoken = \"lvk_a_old\"\ntoken_expires_at = \"2000-01-01T00:00:00Z\"\n")
+	bFile := "api_url = \"" + url + "\"\nagent_id = \"99\"\ntoken = \"lvk_a_B\"\nlogin_id = \"org-b\"\ntoken_expires_at = \"2099-01-01T00:00:00Z\"\n"
+	var snapshotted, switched atomic.Bool
+	h.f.Hostname = func() (string, error) { snapshotted.Store(true); return "box", nil }
+	h.f.Now = func() time.Time {
+		if snapshotted.Load() && switched.CompareAndSwap(false, true) {
+			h.setConfigFromHandler(t, map[string]string{"token": "lvk_u_B", "login_id": "org-b"})
+			write(t, agentFile, bFile)
 		}
+		return fixedNow
+	}
+	err := h.run(t, "ls")
+	if cmdutil.ExitCode(err) != cmdutil.ExitUnauthorized || !strings.Contains(err.Error(), "sign-in changed") {
+		t.Fatalf("err = %v, want exit 5 saying the sign-in changed", err)
+	}
+	if got, _ := os.ReadFile(agentFile); string(got) != bFile {
+		t.Errorf("agent file = %q, want B's, untouched", got)
+	}
+	if len(s.rec.calls()) != 0 {
+		t.Errorf("calls = %v, want none", s.rec.calls())
+	}
+}
+
+// The agent's login server is compared with the destination before the agent
+// is renewed: a mismatch fails as it always did and queues nothing.
+func TestDestinationIsCheckedBeforeAgentRenewal(t *testing.T) {
+	t.Parallel()
+	s := &agentServer{t: t, mint: problem(503, apitypes.Problem{Title: "down"})}
+	h := newAgentHarness(t, s)
+	url := h.configMap(t)["api_url"]
+	write(t, filepath.Join(h.xdg, "lorvik", "agents", "claude-code@box.toml"),
+		"api_url = \""+url+"\"\nagent_id = \"77\"\ntoken = \"lvk_a_old\"\ntoken_expires_at = \"2000-01-01T00:00:00Z\"\n")
+	write(t, filepath.Join(h.cwd, bindingFile), "project = \"p\"\napi_url = \"http://other.example:9\"\n")
+	err := h.run(t, "comment", "7", "-m", "x")
+	if cmdutil.ExitCode(err) != cmdutil.ExitUnauthorized || !strings.Contains(err.Error(), "no credential sent") {
+		t.Fatalf("err = %v, want the usual wrong-server refusal", err)
+	}
+	if len(s.rec.calls()) != 0 {
+		t.Errorf("calls = %v, want no renewal attempted", s.rec.calls())
+	}
+	if files, _ := filepath.Glob(filepath.Join(h.env["XDG_STATE_HOME"], "lorvik", "outbox", "*", "*")); len(files) != 0 {
+		t.Errorf("queue files = %v, want nothing queued", files)
+	}
+}
+
+// A stray temporary file never decides the mode of a new binding: it is what
+// a plain write gets under the umask.
+func TestBindingModeIgnoresLeftoverFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "."+bindingFile+"-mode-probe"), "x")
+	a := &app{f: newHarness(t, nil).f}
+	if _, err := a.writeBinding(dir, "p"); err != nil {
+		t.Fatal(err)
+	}
+	plain := filepath.Join(dir, "plain")
+	f, err := os.OpenFile(plain, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	want, _ := os.Stat(plain)
+	if got, _ := os.Stat(filepath.Join(dir, bindingFile)); got.Mode().Perm() != want.Mode().Perm() {
+		t.Errorf("binding mode = %v, want %v as a plain write gets", got.Mode().Perm(), want.Mode().Perm())
 	}
 }
 
@@ -671,23 +753,23 @@ func TestCursorIsNotMovedWhenTheServerChangedUnderTheSameSecret(t *testing.T) {
 	}
 }
 
-// The saved cursor comes with the credential, even when the binding cannot be
-// read afterwards.
-func TestStoredCursorSurvivesAnUnreadableBinding(t *testing.T) {
+// The saved cursor comes with the credential: another chat rotating the login
+// afterwards, which moves the cursor keys to the successor token, or an
+// unreadable binding, does not make the follower start at the head.
+func TestStoredCursorComesWithTheCredential(t *testing.T) {
 	t.Parallel()
 	srv := serve(t, map[string]http.HandlerFunc{"GET /api/v1/inbox": reply(200, fixtureInbox())})
 	h := newHarness(t, srv)
 	h.useToken(srv, false)
-	if err := writeCursor(h, "5"); err != nil {
-		t.Fatal(err)
-	}
+	h.setConfig(t, map[string]string{"cursor_" + oldSecret[:12]: "5"})
 	a := &app{f: h.f}
 	if _, err := a.signed(); err != nil {
 		t.Fatal(err)
 	}
+	h.setConfig(t, map[string]string{"token": newSecret, "cursor_" + oldSecret[:12]: "", "cursor_" + newSecret[:12]: "5"})
 	write(t, filepath.Join(h.cwd, bindingFile), "not toml\n")
-	if got := a.storedCursor("tok", ""); got != "5" {
-		t.Errorf("stored cursor = %q, want 5 from the snapshot's file", got)
+	if got := a.storedCursor(oldSecret, ""); got != "5" {
+		t.Errorf("stored cursor = %q, want 5 as read with the credential", got)
 	}
 }
 
@@ -777,14 +859,21 @@ func TestStalledAgentRegistrationEndsWithTheFollow(t *testing.T) {
 	h.f.IOStreams.In = stdin
 	done := make(chan error, 1)
 	go func() { done <- h.run(t, "inbox", "--follow", "--exit-on-eof") }()
-	<-asked
+	deadline := time.After(5 * time.Second)
+	select {
+	case <-asked:
+	case err := <-done:
+		t.Fatalf("follow ended (%v) before it asked to register the agent", err)
+	case <-deadline:
+		t.Fatal("the agent was never registered")
+	}
 	_ = parent.Close()
 	select {
 	case err := <-done:
 		if err != nil {
 			t.Errorf("err = %v, want a clean exit", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-deadline:
 		t.Fatal("follow still running 5s after stdin closed")
 	}
 }
