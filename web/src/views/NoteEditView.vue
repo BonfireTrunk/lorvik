@@ -106,8 +106,10 @@ async function save(): Promise<void> {
     await router.push({ name: 'note', params: { noteKey: n.id } })
   } catch (e) {
     if (mine !== generation) return
-    error.value = e
-    if (e instanceof ApiError && e.isConflict) {
+    if (!(e instanceof ApiError && e.isConflict)) {
+      error.value = e
+    } else {
+      // The choices and the line above Save say what happened; the server's version numbers would only confuse.
       reconciling.value = true
       void reconcile(mine, n.id)
         .catch((re: unknown) => {
@@ -171,7 +173,7 @@ watch(() => [props.noteKey, project.value], () => {
       </div>
     </div>
     <ErrorBanner :error="error" />
-    <p v-if="conflicted" class="meta">
+    <p v-if="conflicted" class="meta" role="status">
       Someone else saved v{{ base.version }} first. Your edits are kept, and so are their changes to what you did not edit{{ clashes.length ? '; choose between yours and theirs' : '; save again' }}.
     </p>
     <button type="submit" class="btn btn-primary" :disabled="!canSubmit">Save (v{{ base.version }})</button>
