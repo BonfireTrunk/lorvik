@@ -63,7 +63,7 @@ function onLinkClick(e: MouseEvent): void {
       <router-link class="btn btn-quiet" :to="{ name: 'card', params: { slug, number } }" title="Open as page"><IconMaximize />Open as page</router-link>
     </template>
     <div @click.capture="onLinkClick">
-      <CardDetail :key="number" :slug="slug" :number="String(number)" />
+      <CardDetail :key="number" :slug="slug" :number="String(number)" @moved="(global) => cardPanel.open(global, number, true)" />
     </div>
   </SidePanel>
 </template>

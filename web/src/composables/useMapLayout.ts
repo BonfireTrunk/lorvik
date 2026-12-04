@@ -29,6 +29,7 @@ interface Options {
  */
 export function useMapLayout(layout: Ref<MapLayout | null>, o: Options) {
   const laying = ref(false)
+  const error = ref<unknown>(null)
   const gliding = ref(false)
   const reduceMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
   let run = 0
@@ -39,7 +40,18 @@ export function useMapLayout(layout: Ref<MapLayout | null>, o: Options) {
 
   // ELK, its worker and the layout code are fetched while the first pages are
   // still on the way, so the first layout does not wait for them.
-  const modules = Promise.all([import('../lib/map/layout'), import('../lib/map/elk')]).then(([{ layoutMap }, { workerEngine }]) => ({ layoutMap, engine: workerEngine() }))
+  // A failed load is forgotten, so Retry fetches the modules and starts the worker again.
+  let loaded: Promise<{ layoutMap: typeof import('../lib/map/layout').layoutMap; engine: ReturnType<typeof import('../lib/map/elk').workerEngine> }> | undefined
+  function modules() {
+    loaded ??= Promise.all([import('../lib/map/layout'), import('../lib/map/elk')])
+      .then(([{ layoutMap }, { workerEngine }]) => ({ layoutMap, engine: workerEngine() }))
+      .catch((e: unknown) => {
+        loaded = undefined
+        throw e
+      })
+    return loaded
+  }
+  void modules().catch(() => undefined)
 
   async function relayout(): Promise<void> {
     const mine = ++run
@@ -47,8 +59,8 @@ export function useMapLayout(layout: Ref<MapLayout | null>, o: Options) {
     // An empty map lays out at once and does not hold back the first page.
     startedAt = o.model().shown ? Date.now() : 0
     const { width, height } = o.measure()
-    const { layoutMap, engine } = await modules
     try {
+      const { layoutMap, engine } = await modules()
       const next = await layoutMap(o.model(), { engine, aspect: width / Math.max(height, 1), needs: o.needs })
       if (mine !== run) return
       // The viewer took hold while ELK ran; the cards must not move under them, so this result is dropped and the layout runs again on release.
@@ -71,6 +83,12 @@ export function useMapLayout(layout: Ref<MapLayout | null>, o: Options) {
       } else if (!next.nodes.length) {
         fitNext = true
       }
+      error.value = null
+    } catch (e) {
+      if (mine !== run) return
+      loaded = undefined
+      void import('../lib/map/elk').then(({ dropEngine }) => dropEngine(), () => undefined)
+      error.value = e
     } finally {
       if (mine === run) {
         laying.value = false
@@ -111,5 +129,5 @@ export function useMapLayout(layout: Ref<MapLayout | null>, o: Options) {
     run++
   })
 
-  return { laying, gliding, reset }
+  return { laying, gliding, reset, error, retry: schedule }
 }

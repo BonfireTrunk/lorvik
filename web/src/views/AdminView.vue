@@ -87,11 +87,13 @@ function projectAccess(a: Agent): { project: string; rights: AgentRight[] }[] {
     .map((b) => ({ project: b.project, rights: b.rights ?? [] }))
 }
 
-// What a chat already has in a project from its agent: the project rights plus any org-wide rights.
-const agentRightsIn = (a: Agent, slug: string): AgentRight[] => [
-  ...(a.rights ?? []),
-  ...(projectAccess(a).find((b) => b.project === slug)?.rights ?? []),
-]
+// What a chat already has in a project from its agent: the project rights, plus the org-wide rights where the org role
+// counts (the server's rule: everywhere but a private project, the global project always).
+const agentRightsIn = (a: Agent, slug: string): AgentRight[] => {
+  const p = projects.list.find((x) => x.slug === slug)
+  const orgCounts = !p || p.scope === 'global' || p.visibility !== 'private'
+  return [...(orgCounts ? (a.rights ?? []) : []), ...(projectAccess(a).find((b) => b.project === slug)?.rights ?? [])]
+}
 
 const chatRights = (a: Agent, label: string, slug: string): AgentRight[] =>
   a.sessions?.find((s) => s.label === label)?.grants?.find((g) => g.project === slug)?.rights ?? []

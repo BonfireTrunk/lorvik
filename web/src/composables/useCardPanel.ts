@@ -4,7 +4,7 @@ import { useRoute, useRouter, type LocationQuery } from 'vue-router'
 export interface CardPanelState {
   slug: ComputedRef<string>
   number: ComputedRef<number>
-  open: (slug: string, number: number) => void
+  open: (slug: string, number: number, replace?: boolean) => void
   close: () => void
 }
 
@@ -40,8 +40,9 @@ export function useCardPanel(pageSlug?: string | (() => string | undefined)): Ca
     return typeof p === 'string' && p ? p : (page() ?? '')
   })
 
-  function open(target: string, n: number): void {
-    void router.push({ query: panelQuery(route.query, target, n, page()) })
+  function open(target: string, n: number, replace = false): void {
+    const to = { query: panelQuery(route.query, target, n, page()) }
+    void (replace ? router.replace(to) : router.push(to))
   }
 
   // Replace, not push: closing must not add an entry that Back would reopen.

@@ -79,7 +79,7 @@ const nodes = computed(() => flowNodes(layout.value?.nodes ?? []))
 const edges = computed(() => flowEdges(layout.value?.edges ?? []))
 const { flow, bounds, view, paneSize, moving, touched, measure, fit, reveal, onWheel, zoomBy, centre, panTo } = useMapViewport(pane, layout)
 const holding = computed(() => moving.value || !!focus.hoverNode.value || !!focus.hoverEdge.value)
-const { laying, gliding, reset: resetLayout } = useMapLayout(layout, { model: () => model.value, needs, measure, fit, holding: () => holding.value, touched: () => touched.value })
+const { laying, gliding, reset: resetLayout, error: layoutError, retry: retryLayout } = useMapLayout(layout, { model: () => model.value, needs, measure, fit, holding: () => holding.value, touched: () => touched.value })
 const found = useFoundCards(() => props.slug, () => f.search.value, () => f.filters.value.statuses)
 const boxHits = useMapBoxHits(found.found, () => (collapsed.value ? model.value.groups : []), () => f.filters.value.statuses)
 
@@ -250,7 +250,7 @@ const empty = computed(() => !data.loading.value && !laying.value && !!layout.va
 
 <template>
   <div class="flex h-[calc(100dvh-6.25rem)] min-h-[32rem] flex-col gap-3">
-    <ErrorBanner :error="data.error.value" :retry="data.load" />
+    <ErrorBanner :error="data.error.value ?? layoutError" :retry="data.error.value ? data.load : retryLayout" />
     <AwaitingYou class="max-h-[40%] shrink-0 overflow-y-auto [&_.needs-plate]:sticky [&_.needs-plate]:top-0" :slug="slug" :locate="locate" @open="panel.open" @project="awaiting = $event" />
     <AnsweredForYou class="max-h-[20%] shrink-0 overflow-y-auto" @open="panel.open" />
     <Replies class="max-h-[20%] shrink-0 overflow-y-auto" :slug="slug" @open="(n) => panel.open(slug, n)" />

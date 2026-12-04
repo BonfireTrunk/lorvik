@@ -57,6 +57,8 @@ interface Column {
   remaining: number
   loaded: boolean
   busy: boolean
+  /** Why the column's last read failed; each column keeps its own, so another column's read does not hide it. */
+  error: unknown
   collapsed: boolean
   /** Rows the viewer asked for: the first page and each "load more". */
   want: number
@@ -65,7 +67,7 @@ interface Column {
 function emptyColumns(): Record<CardStatus, Column> {
   const m = {} as Record<CardStatus, Column>
   for (const s of COLUMNS) {
-    m[s] = { items: [], next: '', remaining: 0, loaded: false, busy: false, collapsed: COLLAPSIBLE.includes(s), want: PAGE }
+    m[s] = { items: [], next: '', remaining: 0, loaded: false, busy: false, error: null, collapsed: COLLAPSIBLE.includes(s), want: PAGE }
   }
   return m
 }
@@ -116,6 +118,7 @@ const filterStory = computed(() => stories.value.find((c) => c.number === storyF
 async function loadStories(force: boolean): Promise<void> {
   try {
     await cardCache.readStories(props.slug, force)
+    error.value = null
   } catch (e) {
     error.value = e
   }
@@ -146,7 +149,9 @@ function needsOf(c: CardBrief): string | undefined {
 const cols = reactive<Record<CardStatus, Column>>(emptyColumns())
 // The rows a column had asked for before a reveal paged it; the live refresh keeps reading as many rows as `want`, so the reveal's pages are given back when the search ends.
 const wantBeforeReveal = new Map<CardStatus, number>()
+// The failure of the story read; a column's own failure is on the column.
 const error = ref<unknown>(null)
+const failure = computed(() => error.value ?? shown.value.map((s) => cols[s].error).find((e) => !!e) ?? null)
 
 // The columns of the whole board come from the card cache, which keeps them
 // current from live events. With a story picked they are that story's
@@ -189,9 +194,9 @@ async function loadColumn(s: CardStatus, more = false, force = false): Promise<v
     c.remaining = page.remaining
     c.loaded = true
     if (more) c.want = page.items.length
-    error.value = null
+    c.error = null
   } catch (e) {
-    error.value = e
+    if (slug === props.slug) c.error = e
   } finally {
     c.busy = false
   }
@@ -399,7 +404,7 @@ watch(storyFilter, () => {
 
 <template>
   <div class="space-y-4">
-    <ErrorBanner :error="error" :retry="() => loadOpen(true)" />
+    <ErrorBanner :error="failure" :retry="() => loadOpen(true)" />
     <RunningNow :slug="slug" />
     <AwaitingYou :slug="slug" @open="panel.open" @project="awaiting = $event" />
     <AnsweredForYou @open="panel.open" />
@@ -467,7 +472,7 @@ watch(storyFilter, () => {
         </button>
         <div v-if="!cols[s].collapsed" class="mt-2 space-y-2">
           <button v-if="s === 'ready' && canIn(slug, 'member')" type="button" class="btn btn-quiet w-full justify-start text-muted" @click="adding = true"><IconPlus />Add card</button>
-          <div v-if="!cols[s].loaded && !error" class="space-y-2" role="status">
+          <div v-if="!cols[s].loaded && !cols[s].error" class="space-y-2" role="status">
             <span class="sr-only">Loading {{ s }}…</span>
             <div v-for="i in 3" :key="i" class="skeleton h-16"></div>
           </div>

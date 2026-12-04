@@ -24,8 +24,9 @@ import TimeAgo from '../TimeAgo.vue'
 import { actorName, holderChat } from '../../lib/actors'
 import { cardActionState } from '../../composables/useCardActions'
 import { useAction } from '../../composables/useAction'
-import { api } from '../../lib/api'
+import { ApiError, api } from '../../lib/api'
 import { newestOnly } from '../../lib/newest'
+import { globalProjectSlug } from '../../lib/projects'
 import { canHumanIn, canIn } from '../../lib/roles'
 import { decisionWord } from '../../lib/cards'
 import IconCornerLeftUp from '~icons/lucide/corner-left-up'
@@ -35,6 +36,7 @@ import IconPencil from '~icons/lucide/pencil'
 import type { Card, CardLink } from '../../lib/types'
 
 const props = defineProps<{ slug: string; number: string }>()
+const emit = defineEmits<{ moved: [slug: string] }>()
 
 const card = ref<Card | null>(null)
 const editing = ref(false)
@@ -77,6 +79,20 @@ const stateWord = computed(() =>
 // An answer for a card the view has since left must not replace the one shown: the actions below act on `card`.
 const reads = newestOnly()
 
+// A reference [[card:N]] with no project names the card of the page's project, else the global project's. A number the
+// project does not hold but the global project does is that reference, so the view moves there.
+async function inGlobal(live: () => boolean): Promise<boolean> {
+  const global = globalProjectSlug('global')
+  if (props.slug === global) return false
+  try {
+    await api.card(global, num.value)
+  } catch {
+    return false
+  }
+  if (live()) emit('moved', global)
+  return live()
+}
+
 async function load(): Promise<void> {
   const live = reads.begin()
   try {
@@ -85,6 +101,8 @@ async function load(): Promise<void> {
     card.value = read
     error.value = null
   } catch (e) {
+    if (!live()) return
+    if (e instanceof ApiError && e.status === 404 && (await inGlobal(live))) return
     if (!live()) return
     error.value = e
     return
@@ -177,6 +195,7 @@ watch(() => [props.slug, props.number], () => {
   <div class="space-y-6">
     <ErrorBanner :error="error" :retry="load" />
     <LoadState :loading="!card && !error" />
+    <h1 v-if="!card" id="card-title" class="sr-only">Card #{{ number }}</h1>
 
     <template v-if="card">
       <header class="space-y-3">
