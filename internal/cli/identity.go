@@ -165,11 +165,19 @@ func (a *app) agentToken(ctx context.Context, s Settings, refused string) (Setti
 	return s, nil
 }
 
-// renewAgent renews the harness agent's token on c once it nears expiry, for
-// a command that outlives the token, such as inbox --follow.
-func (a *app) renewAgent(ctx context.Context, c *client.Client) error {
+// renewToken keeps the token of a command that outlives its start, such as
+// inbox --follow or watch, current: a harness agent's token is renewed once it
+// nears expiry, and a process signed in from a config file takes up the
+// successor another command saved for the same sign-in (a changed sign-in ends
+// it with exit 5), so the old token is not used after its grace period, which
+// would end the whole chain. A token from LORVIK_TOKEN is left alone: nothing
+// saves its successor.
+func (a *app) renewToken(ctx context.Context, c *client.Client) error {
 	id := a.agent
-	if id == nil || a.f.Time().Add(renewBefore).Before(id.Expires) {
+	if id == nil {
+		return a.takeSavedToken(c)
+	}
+	if a.f.Time().Add(renewBefore).Before(id.Expires) {
 		return nil
 	}
 	s, err := a.agentToken(ctx, Settings{Token: c.Token(), Agent: id}, "")
@@ -177,6 +185,28 @@ func (a *app) renewAgent(ctx context.Context, c *client.Client) error {
 		return err
 	}
 	c.SetToken(s.Token)
+	return nil
+}
+
+// takeSavedToken makes c use the token another command saved in the config
+// file for this process's sign-in. A file that still holds what this process
+// last read or saved there changes nothing: c's own token is then the same one,
+// or a successor that could not be saved, and going back would use a replaced
+// token.
+func (a *app) takeSavedToken(c *client.Client) error {
+	sg := a.sign
+	if sg == nil || sg.settings.TokenFromEnv {
+		return nil
+	}
+	sg.mu.Lock()
+	defer sg.mu.Unlock()
+	if err := a.resumeSignIn(); err != nil {
+		return err
+	}
+	if tok := sg.settings.Token; tok != "" && tok != sg.saved {
+		sg.saved = tok
+		c.SetToken(tok)
+	}
 	return nil
 }
 
@@ -307,7 +337,7 @@ func (a *app) joinProject(c *client.Client, slug string) error {
 		return &cmdutil.ExitError{Code: cmdutil.ExitUnauthorized, Err: fmt.Errorf("%s; run the command again once allowed", res.Message)}
 	}
 	if res.Status == "joined" {
-		fmt.Fprintf(a.errOut(), "lorvik: %s\n", res.Message)
+		fmt.Fprintf(a.errOut(), "lorvik: %s\n", cmdutil.Clean(res.Message))
 	}
 	id.Joined = append(id.Joined, slug)
 	return editConfig(id.Path, func(cur map[string]string) (map[string]string, error) {

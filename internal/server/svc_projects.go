@@ -221,14 +221,21 @@ func (s *Service) UpdateProject(ctx context.Context, slug string, in apitypes.Up
 		// The cards claimed in the project are locked before its row
 		// (lockorder.go), for the claims a change of visibility releases.
 		var claimed []domain.ID
-		if in.Visibility != nil {
+		visibilityChanges := in.Visibility != nil && *in.Visibility != proj.Visibility.String()
+		if visibilityChanges {
 			if claimed, perr = lockClaimedCards(ctx, tx, proj.ID); perr != nil {
 				return perr
 			}
 		}
+		before := proj.Visibility
 		proj, perr = tx.LockProject(ctx, proj.ID)
 		if perr != nil {
 			return fmt.Errorf("lock project: %w", perr)
+		}
+		// Which cards were locked followed from the visibility read before the
+		// lock, so another edit of it in between means starting over.
+		if in.Visibility != nil && proj.Visibility != before {
+			return fmt.Errorf("%w: the project's visibility changed while it was being edited", domain.ErrRowsMoved)
 		}
 		typ := domain.EventProjectUpdated
 		if in.Name != nil {
@@ -288,7 +295,7 @@ func (s *Service) UpdateProject(ctx context.Context, slug string, in apitypes.Up
 			return fmt.Errorf("update project: %w", uerr)
 		}
 		out = updated
-		if in.Visibility != nil {
+		if visibilityChanges {
 			if err := s.releaseClaimsInProject(ctx, tx, p, out, claimed); err != nil {
 				return err
 			}

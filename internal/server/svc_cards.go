@@ -855,6 +855,11 @@ func (s *Service) standingOf(ctx context.Context, st Store, orgID domain.ID, ref
 	if !ok && ref.Kind == domain.ActorUser {
 		return access{}, false, nil
 	}
+	// The bearer path refuses an agent whose org membership is pending. One
+	// without a membership (m is empty then) may still have a project role.
+	if m.Actor == ref && m.Status == domain.RecordPending {
+		return access{}, false, nil
+	}
 	q.OrgRole, q.HasOrgRole = m.Role, ok
 	if q.IsAgent() {
 		q.OrgRole = min(q.OrgRole, q.OwnerOrgRole)

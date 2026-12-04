@@ -440,6 +440,9 @@ func (s *Service) BindAgent(ctx context.Context, id domain.ID, slug string, in a
 		if _, err := s.bindAgent(ctx, tx, p, agent, slug, rights, s.now()); err != nil {
 			return err
 		}
+		if err := s.releaseClaimsOfActors(ctx, tx, p, agent.Ref()); err != nil {
+			return err
+		}
 		out, err = s.agentDetail(ctx, tx, p, agent)
 		return err
 	})

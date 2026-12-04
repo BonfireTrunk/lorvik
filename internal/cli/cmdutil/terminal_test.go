@@ -25,6 +25,12 @@ func TestCleanRemovesWhatDrivesATerminal(t *testing.T) {
 		{"backspace, bell, null, delete", "a\bb\x07c\x00d\x7fe", "abcde"},
 		{"C1 control", "a\u009b31mb\u0085c", "a31mbc"},
 		{"bidirectional override and isolate", "pay\u202eevil\u202c \u2066x\u2069", "payevil x"},
+		{"emoji with a joiner stays", "\U0001F468\u200d\U0001F469\u200d\U0001F467", "\U0001F468\u200d\U0001F469\u200d\U0001F467"},
+		{"Persian text with its non-joiner stays", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"},
+		{"a visible Arabic number sign stays", "\u0600\u0661\u0662", "\u0600\u0661\u0662"},
+		{"tag characters", "a\U000E0067\U000E007Fb", "ab"},
+		{"right-to-left mark, zero-width space, BOM, soft hyphen", "a\u200fb\u200bc\ufeffd\u00ade", "abcde"},
+		{"line and paragraph separators", "a\u2028b\u2029c", "abc"},
 		{"invalid bytes", "a\x9bb\xffc", "abc"},
 		{"the CLI's own colours stay", "\x1b[33mworking\x1b[0m", "\x1b[33mworking\x1b[0m"},
 	} {

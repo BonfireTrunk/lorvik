@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -197,5 +198,71 @@ func TestAChatGrantsEndReleasesTheClaimsTakenThroughIt(t *testing.T) {
 				t.Errorf("card is %s after the grant %s, want ready", got.Status, tc)
 			}
 		})
+	}
+}
+
+func TestLoweringAnAgentsRightsInAProjectReleasesWhatItMayNoLongerWork(t *testing.T) {
+	t.Parallel()
+	e := newVaultEnv(t)
+	e.do(userSecret, http.MethodPut, "/agents/"+e.bot.ID.String()+"/projects/vault", apitypes.PutMembership{Rights: []string{"ready"}})
+	e.wantReleased(t, e.botCard, true)
+	e.wantReleased(t, e.samCard, false)
+}
+
+func TestAnAgentWithAPendingOrgMembershipHasNoStanding(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	if _, ok, err := e.svc.standingOf(t.Context(), e.fs, e.org.ID, e.agent2, "", e.proj); err != nil || !ok {
+		t.Fatalf("project-bound agent: ok = %t, %v; want standing", ok, err)
+	}
+	_, _ = e.fs.PutMembership(t.Context(), domain.Membership{OrgID: e.org.ID, Actor: e.agent2, Role: domain.RoleViewer, Status: domain.RecordPending, CreatedAt: t0, UpdatedAt: t0})
+	if _, ok, err := e.svc.standingOf(t.Context(), e.fs, e.org.ID, e.agent2, "", e.proj); err != nil || ok {
+		t.Errorf("agent with a pending org membership: ok = %t, %v; want none, as the bearer path refuses it", ok, err)
+	}
+}
+
+// A claim taken while a project edit was waiting is a retry for the request,
+// never a conflict the caller sees.
+func TestAClaimOnACardTheEditDidNotLockRunsTheRequestAgain(t *testing.T) {
+	t.Parallel()
+	e := newVaultEnv(t)
+	e.fs.mu.Lock()
+	e.fs.pmembers[memberKey(e.vault.ID, e.member)].Status = domain.RecordRemoved
+	e.fs.mu.Unlock()
+	err := e.svc.releaseClaimsInProject(t.Context(), e.fs, Principal{Actor: e.user, OrgID: e.org.ID}, e.vault, nil)
+	if !errors.Is(err, domain.ErrRowsMoved) {
+		t.Errorf("err = %v, want domain.ErrRowsMoved so the transaction runs again", err)
+	}
+}
+
+func TestAProjectEditThatLeavesVisibilityAloneLocksNoCard(t *testing.T) {
+	t.Parallel()
+	e := newVaultEnv(t)
+	e.fs.mu.Lock()
+	e.fs.lockLog = nil
+	e.fs.mu.Unlock()
+	call[apitypes.Project](e.testEnv, userSecret, http.MethodPatch, "/projects/vault", apitypes.UpdateProject{Visibility: new("private"), Name: new("Vault")}, http.StatusOK)
+	if got := e.lockedCards(); len(got) != 0 {
+		t.Errorf("locked %v, want no card: visibility did not change", got)
+	}
+}
+
+// The fake store runs a transaction once, so what the real one runs again
+// shows as a conflict here.
+func TestAProjectEditStartsOverWhenItsVisibilityChangedBeforeTheLock(t *testing.T) {
+	t.Parallel()
+	e := newVaultEnv(t)
+	e.fs.mu.Lock()
+	e.fs.beforeLockProject = func(id domain.ID) { e.fs.projects[id].Visibility = domain.VisibilityOrg }
+	e.fs.lockLog = nil
+	e.fs.mu.Unlock()
+	toPrivate := apitypes.UpdateProject{Visibility: new("private")}
+	call[problemError](e.testEnv, userSecret, http.MethodPatch, "/projects/vault", toPrivate, http.StatusConflict)
+	if got := e.lockedCards(); len(got) != 0 {
+		t.Fatalf("locked %v on the first attempt; the test needs one that saw no change", got)
+	}
+	call[apitypes.Project](e.testEnv, userSecret, http.MethodPatch, "/projects/vault", toPrivate, http.StatusOK)
+	if got := e.lockedCards(); len(got) == 0 {
+		t.Error("the second attempt made the project private without locking its claimed cards")
 	}
 }

@@ -29,6 +29,8 @@ type fakeStore struct {
 	lockLog []domain.ID
 	// beforeLock, when set, runs as LockCard starts, with mu held.
 	beforeLock func(domain.ID)
+	// beforeLockProject, when set, runs as LockProject starts, with mu held.
+	beforeLockProject func(domain.ID)
 	// countCardsCalls is how often CountCards ran.
 	countCardsCalls int
 
@@ -900,6 +902,11 @@ func (f *fakeStore) CountCards(_ context.Context, projectID domain.ID) (query.Ca
 }
 
 func (f *fakeStore) LockProject(ctx context.Context, id domain.ID) (domain.Project, error) {
+	f.mu.Lock()
+	if f.beforeLockProject != nil {
+		f.beforeLockProject(id)
+	}
+	f.mu.Unlock()
 	return f.GetProject(ctx, id)
 }
 

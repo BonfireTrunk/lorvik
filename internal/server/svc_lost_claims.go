@@ -100,7 +100,7 @@ func lockWithStories(ctx context.Context, tx Store, ids []domain.ID) (map[domain
 	}
 	for _, c := range before {
 		if f, ok := fresh[c.ID]; ok && !sameParent(c.ParentID, f.ParentID) {
-			return nil, versionConflict(f.Version, fmt.Sprintf("card #%d changed while its claim was being released", c.Number))
+			return nil, rowsMoved(f)
 		}
 	}
 	return fresh, nil
@@ -141,7 +141,7 @@ func (s *Service) releaseLostClaims(ctx context.Context, tx Store, p Principal, 
 	if locked != nil {
 		for _, cl := range lost {
 			if !locked(cl.CardID) {
-				return versionConflict(0, "a card was claimed while the project was being changed")
+				return fmt.Errorf("%w: a card was claimed while the project was being changed", domain.ErrRowsMoved)
 			}
 		}
 	}

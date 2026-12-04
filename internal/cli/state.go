@@ -210,20 +210,23 @@ func (a *app) saveCursor(cursor string) error {
 // from LORVIK_TOKEN can only be announced, because the environment belongs to
 // the caller. The notice never carries the secret.
 func (a *app) tokenRotated(c *client.Client, s Settings) func(string) {
-	old, server := c.Token(), c.BaseURL()
+	sg, server := a.sign, c.BaseURL()
+	sg.saved = c.Token()
 	return func(secret string) {
 		if s.TokenFromEnv {
 			fmt.Fprintln(a.errOut(), "lorvik: the server rotated your token; LORVIK_TOKEN stops working in 24h; store the token in the config file or mint a new one with lorvik token create")
 			return
 		}
-		saved, err := saveRotation(rotation{Path: s.ConfigPath, Server: server, Secret: secret, Old: old, Session: c.Session, Cursor: c.Cursor, Now: a.f.Time()})
+		sg.mu.Lock()
+		defer sg.mu.Unlock()
+		saved, err := saveRotation(rotation{Path: s.ConfigPath, Server: server, Secret: secret, Old: sg.saved, Session: c.Session, Cursor: c.Cursor, Now: a.f.Time()})
 		switch {
 		case err != nil:
 			fmt.Fprintf(a.errOut(), "lorvik: the server rotated your token but it could not be saved: %v\n", err)
 		case !saved:
 			fmt.Fprintln(a.errOut(), "lorvik: the server rotated your token, but the config file holds another sign-in now; the rotated token was not saved")
 		default:
-			old = secret
+			sg.saved = secret
 			fmt.Fprintln(a.errOut(), "lorvik: token rotated and saved to the config file")
 		}
 	}
