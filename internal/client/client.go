@@ -296,18 +296,30 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 
 func (c *Client) doHeader(ctx context.Context, method, path string, in, out any) (http.Header, error) {
 	h, err := c.doOnce(ctx, method, path, in, out)
-	if ae, ok := errors.AsType[*APIError](err); ok && ae.Status == http.StatusUnauthorized && c.Renew != nil {
-		refused := c.Token()
-		secret, rerr := c.Renew(ctx, refused)
-		if rerr != nil {
-			return h, rerr
-		}
-		if secret != "" && secret != refused {
-			c.SetToken(secret)
-			return c.doOnce(ctx, method, path, in, out)
-		}
+	if retry, rerr := c.renewAfter(ctx, err); rerr != nil {
+		return h, rerr
+	} else if retry {
+		return c.doOnce(ctx, method, path, in, out)
 	}
 	return h, err
+}
+
+// renewAfter handles the server refusing the token (401) when Renew is set:
+// retry is true when Renew gave a different secret, which is now the
+// client's, and err is Renew's own failure. It is the one place that rule
+// lives, for requests and for opening the event stream.
+func (c *Client) renewAfter(ctx context.Context, err error) (retry bool, _ error) {
+	ae, ok := errors.AsType[*APIError](err)
+	if !ok || ae.Status != http.StatusUnauthorized || c.Renew == nil {
+		return false, nil
+	}
+	refused := c.Token()
+	secret, rerr := c.Renew(ctx, refused)
+	if rerr != nil || secret == "" || secret == refused {
+		return false, rerr
+	}
+	c.SetToken(secret)
+	return true, nil
 }
 
 func (c *Client) doOnce(ctx context.Context, method, path string, in, out any) (http.Header, error) {

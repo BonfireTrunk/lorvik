@@ -31,11 +31,13 @@ type app struct {
 	quiet       bool
 	sessionFlag string
 	cl          *client.Client
-	sessInfo    sessionInfo
-	sessDone    bool
-	nameInfo    chatName
-	nameDone    bool
-	names       map[string]string
+	// sign is what cl was made from (see signIn); nil before the client.
+	sign     *signIn
+	sessInfo sessionInfo
+	sessDone bool
+	nameInfo chatName
+	nameDone bool
+	names    map[string]string
 	// agent is the harness's own agent this chat acts as, once client() ran.
 	agent *agentIdentity
 	// noHolding is set by a command whose output must not carry the list of
@@ -153,10 +155,15 @@ func (a *app) client() (*client.Client, error) {
 		c.SessionName = a.chatName().Name
 	}
 	c.Cursor = a.storedCursor(c.Token(), c.Session)
-	c.OnToken = a.tokenRotated(c, s)
+	if c.Token() != "" {
+		c.OnToken = a.tokenRotated(c, s)
+	}
 	if a.agent != nil {
 		c.Renew = a.renewRefused
 	}
+	server, _ := originOf(c.BaseURL())
+	who, ok := ownerOf(s)
+	a.sign = &signIn{server: server, who: who, whoOK: ok, login: s.LoginID, path: s.ConfigPath, fromEnv: s.TokenFromEnv}
 	a.cl = c
 	return c, nil
 }

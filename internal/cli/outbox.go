@@ -6,8 +6,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -308,8 +306,8 @@ func (a *app) serverURL() (string, error) {
 	if a.cl == nil && a.f.Client != nil {
 		_, _ = a.client()
 	}
-	if a.cl != nil {
-		return originOf(a.cl.BaseURL())
+	if a.sign != nil {
+		return a.sign.server, nil
 	}
 	s, err := a.settings()
 	if err != nil {
@@ -336,25 +334,32 @@ type outboxWho struct {
 // is another owner.
 func (w outboxWho) owns(e outboxEntry) bool { return e.Owner == w.Owner && e.Login == w.Login }
 
-// outboxOwner says whose entries these are, without the network.
-func (a *app) outboxOwner() (outboxWho, bool) {
-	s, err := a.settings()
-	if err != nil {
-		return outboxWho{}, false
-	}
+// signIn is what a command's client was made from, taken once with the
+// credential: the server, the owner and the sign-in marker. Queueing and
+// sending use it, never a fresh read of the config, so a sign-in in another
+// terminal between the request and the queue (or between choosing entries and
+// sending them) cannot give an entry to the wrong account.
+type signIn struct {
+	server string
+	who    outboxWho
+	whoOK  bool
+	// login is the sign-in marker of the file the token came from.
+	login string
+	// path and fromEnv say where the token lives.
+	path    string
+	fromEnv bool
+}
+
+// ownerOf says whose entries a credential's are, without the network.
+func ownerOf(s Settings) (outboxWho, bool) {
 	if s.Agent != nil {
-		id := s.Agent
-		if a.agent != nil {
-			id = a.agent
-		}
-		if id.ID == "" {
+		if s.Agent.ID == "" {
 			return outboxWho{}, false
 		}
-		return outboxWho{Owner: "agent:" + id.ID}, true
+		return outboxWho{Owner: "agent:" + s.Agent.ID}, true
 	}
 	if s.TokenFromEnv {
-		sum := sha256.Sum256([]byte(s.Token))
-		return outboxWho{Owner: "env:" + hex.EncodeToString(sum[:4])}, true
+		return outboxWho{Owner: "env:" + tokenFingerprint(s.Token)}, true
 	}
 	p, err := filepath.Abs(s.ConfigPath)
 	if err != nil {
@@ -363,27 +368,33 @@ func (a *app) outboxOwner() (outboxWho, bool) {
 	return outboxWho{Owner: "config:" + p, Login: s.LoginID}, true
 }
 
+// outboxOwner is the owner of the command's client when it has one, else of
+// what the settings say now, which only list and drop use.
+func (a *app) outboxOwner() (outboxWho, bool) {
+	if a.sign != nil {
+		return a.sign.who, a.sign.whoOK
+	}
+	s, err := a.settings()
+	if err != nil {
+		return outboxWho{}, false
+	}
+	return ownerOf(s)
+}
+
 // otherSignInLine says how many entries of this owner, server and project
-// were queued under another sign-in and so stay queued, or "" when none. An
-// entry without a sign-in was queued by a CLI that did not record it.
+// were queued under another sign-in (another person or org) and so stay
+// queued, or "" when none.
 func otherSignInLine(es []outboxEntry, who outboxWho, server, slug string) string {
-	var other, older int
+	var other int
 	for _, e := range es {
-		if e.raw != "" || e.Owner != who.Owner || e.Login == who.Login || e.Project != slug || !sameServer(e.Server, server) {
-			continue
-		}
-		other++
-		if e.Login == "" {
-			older++
+		if e.raw == "" && e.Owner == who.Owner && e.Login != who.Login && e.Project == slug && sameServer(e.Server, server) {
+			other++
 		}
 	}
-	switch {
-	case other == 0:
+	if other == 0 {
 		return ""
-	case older == other:
-		return fmt.Sprintf("%d queued writes were made by an older lorvik that did not record the sign-in, and are not sent under this one; they stay queued: lorvik sync --list shows them, --drop removes one", other)
 	}
-	return fmt.Sprintf("%d queued writes were made under another sign-in (another account or org) and are not sent under this one; they stay queued until that sign-in is back: lorvik sync --list shows them, --drop removes one", other)
+	return fmt.Sprintf("%d queued writes were made under another sign-in (another person or org) and are not sent under this one; they stay queued until that sign-in is back: lorvik sync --list shows them, --drop removes one", other)
 }
 
 // unreachable reports an error that says the server could not be reached: a
@@ -427,9 +438,12 @@ func (a *app) enqueue(e outboxEntry, cause error) error {
 }
 
 func (a *app) store(e *outboxEntry) error {
-	slug, err := a.slug()
-	if err != nil {
-		return err
+	slug := e.Project
+	if slug == "" {
+		var err error
+		if slug, err = a.slug(); err != nil {
+			return err
+		}
 	}
 	server, err := a.serverURL()
 	if err != nil {
@@ -454,6 +468,7 @@ func (a *app) store(e *outboxEntry) error {
 func attempt[T any](ctx context.Context, a *app, e outboxEntry, send func(c *client.Client, slug string) (T, error)) (out T, queued bool, err error) {
 	c, slug, err := a.api()
 	if err == nil {
+		e.Project = slug
 		// An older queued write the server could not take is still ahead of
 		// this one: sending now would overtake it, and a dead server would
 		// cost a second timeout. Queue behind it.

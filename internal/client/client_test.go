@@ -373,6 +373,10 @@ func TestRoutesAndMethods(t *testing.T) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+		if r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, "/comments") || strings.HasSuffix(r.URL.Path, "/cards")) {
+			_, _ = w.Write([]byte(`{"id":"1","number":1}`))
+			return
+		}
 		_, _ = w.Write([]byte(`null`))
 	}, "t")
 	ctx := t.Context()
@@ -693,12 +697,39 @@ func TestRedirectThatChangesAWriteIntoAReadIsRefused(t *testing.T) {
 
 func TestCreateCardWithoutACardInTheAnswerIsAnError(t *testing.T) {
 	t.Parallel()
+	for _, body := range []string{`{"items":[]}`, `{"number":7}`, `{"id":"5","number":-1}`} {
+		c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(body))
+		}, "secret")
+		if _, err := c.CreateCard(t.Context(), "lorvik", apitypes.CreateCard{Title: "t"}); err == nil {
+			t.Errorf("CreateCard succeeded on %s, which holds no card with an id and a number", body)
+		}
+	}
+}
+
+func TestCreateCommentWithoutACommentInTheAnswerIsAnError(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }, "secret")
+	if _, err := c.CreateComment(t.Context(), "demo", 1, "x"); err == nil {
+		t.Error("CreateComment succeeded on an empty answer")
+	}
+}
+
+// Only the opening of the stream is retried: a 401 that the event callback
+// returns after an event was delivered must not reopen it and repeat events.
+func TestStreamCallbackUnauthorizedIsNotRetried(t *testing.T) {
+	t.Parallel()
+	var opens int
 	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"items":[]}`))
-	}, "secret")
-	if _, err := c.CreateCard(t.Context(), "lorvik", apitypes.CreateCard{Title: "t"}); err == nil {
-		t.Error("CreateCard succeeded on an answer that holds no card")
+		opens++
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"1\"}\n\n"))
+	}, "tok")
+	c.Renew = func(context.Context, string) (string, error) { return "other", nil }
+	err := c.StreamEvents(t.Context(), "", "", func(apitypes.Event) error { return &APIError{Status: http.StatusUnauthorized} })
+	if err == nil || opens != 1 {
+		t.Errorf("err = %v after %d opens, want the callback's error after one", err, opens)
 	}
 }
 
@@ -865,7 +896,7 @@ func TestWithRequestKeySendsIdempotencyKeyOnlyWhenSet(t *testing.T) {
 			c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 				got.Store(r.Header.Get(apitypes.HeaderIdempotencyKey))
 				w.Header().Set("Content-Type", "application/json")
-				_, _ = w.Write([]byte(`{}`))
+				_, _ = w.Write([]byte(`{"id":"1"}`))
 			}, "tok")
 			if _, err := c.CreateComment(tt.ctx(t), "demo", 1, "hi"); err != nil {
 				t.Fatal(err)

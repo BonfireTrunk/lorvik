@@ -295,13 +295,18 @@ func editConfig(path string, change func(current map[string]string) (map[string]
 // writeFileAtomic writes data to a temp file beside path and renames it, so a
 // concurrent reader never sees a half-written file. The directory exists:
 // the caller creates it before locking.
-func writeFileAtomic(path string, data []byte) error {
+func writeFileAtomic(path string, data []byte) error { return writeFileAtomicMode(path, data, 0o600) }
+
+// writeFileAtomicMode is writeFileAtomic with the file's permissions. The
+// rename replaces whatever stands at path, a symbolic link included, and never
+// writes through it.
+func writeFileAtomicMode(path string, data []byte, perm os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}
 	defer os.Remove(tmp.Name())
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := tmp.Chmod(perm); err != nil {
 		tmp.Close()
 		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}

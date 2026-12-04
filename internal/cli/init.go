@@ -210,8 +210,10 @@ func (a *app) writeBinding(dir, slug string) (string, error) {
 		apiURL = old["api_url"]
 	}
 	body := renderTOML([2]string{"project", slug}, [2]string{"api_url", apiURL})
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil { //nolint:gosec // repo file, meant to be committed
-		return "", fmt.Errorf("write %s: %w", bindingFile, err)
+	// A sibling file renamed into place, so a link that appeared since
+	// checkBindingTarget is replaced and its target left alone.
+	if err := writeFileAtomicMode(path, []byte(body), 0o644); err != nil {
+		return "", err
 	}
 	return path, nil
 }
@@ -381,7 +383,7 @@ func (a *app) inlineLogin(ctx context.Context, p cmdutil.Prompter, s Settings, r
 			return s, err
 		}
 	}
-	res, s, err := a.passwordLogin(ctx, target.APIURL, apitypes.Login{Login: strings.TrimSpace(login), Password: pw}, "")
+	res, s, err := a.passwordLogin(ctx, target, apitypes.Login{Login: strings.TrimSpace(login), Password: pw}, "")
 	if err != nil {
 		return s, err
 	}

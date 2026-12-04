@@ -37,6 +37,8 @@ type agentServer struct {
 	// rotateLogin, when set, is sent as the successor of your login with every
 	// registration and renewal answer.
 	rotateLogin string
+	// registerDown, when set, counts down the registrations answered 503.
+	registerDown *atomic.Int32
 }
 
 func (s *agentServer) wantLogin() string {
@@ -86,7 +88,11 @@ func (s *agentServer) start(h *harness) string {
 		}
 	}
 	routes := map[string]http.HandlerFunc{
-		"POST /api/v1/agents": login(func(w http.ResponseWriter, _ *http.Request) {
+		"POST /api/v1/agents": login(func(w http.ResponseWriter, r *http.Request) {
+			if s.registerDown != nil && s.registerDown.Add(-1) >= 0 {
+				problem(503, apitypes.Problem{Title: "down"})(w, r)
+				return
+			}
 			secret, exp := s.minted("lvk_a_reg", h)
 			reply(201, apitypes.AgentCreated{Agent: apitypes.Agent{ID: "77", Name: "claude-code@box"}, Token: secret, TokenExpiresAt: exp})(w, nil)
 		}),

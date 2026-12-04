@@ -1,49 +1,77 @@
 package cli
 
 import (
-	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"time"
+
+	"github.com/BonfireTrunk/lorvik/internal/apitypes"
 )
 
-// loginIDKey names the config key that says which sign-in the saved token
-// belongs to. Every sign-in that saves a different secret or server writes a
-// new value; a rotation keeps it. A harness agent and a queued write record it,
-// so that neither outlives the sign-in (account, org) they were made under.
+// loginIDKey names the config key that says whose sign-in the saved token
+// belongs to: "<org id>/<user id>" when the server told at sign-in, else a
+// fingerprint of the secret (tokenMarker). The same person signing in to the
+// same org again gets the same value, so their queued writes and their
+// harness agent carry over; another person or org gets another. A rotation
+// keeps it. A queued write and a harness agent record it and are used only
+// under the same one.
 const loginIDKey = "login_id"
 
-// tokenWrite is one change of the token in a config file.
-type tokenWrite struct {
-	// Path is the config file and Server the origin the secret belongs to.
+// tokenFingerprint is eight hex digits of the secret's SHA-256: it tells
+// tokens apart and the secret cannot be worked out from it.
+func tokenFingerprint(secret string) string {
+	sum := sha256.Sum256([]byte(secret))
+	return hex.EncodeToString(sum[:4])
+}
+
+// tokenMarker is the sign-in marker when the server was not asked: a token
+// stored by hand, or a sign-in whose /me request failed.
+func tokenMarker(secret string) string { return "fp:" + tokenFingerprint(secret) }
+
+// meMarker is the sign-in marker the server's answer to GET /me gives.
+func meMarker(me apitypes.Me) string { return me.Org.ID + "/" + me.Actor.ID }
+
+// saveSignIn writes a new sign-in: the server that issued the secret, the
+// secret and the marker of whose it is. It replaces whatever is saved, which
+// is what signing in means; a rotation is saveRotation.
+func saveSignIn(path, server, secret, marker string) error {
+	if secret == "" {
+		return errors.New("the server issued no token")
+	}
+	return editConfig(path, func(map[string]string) (map[string]string, error) {
+		return map[string]string{"api_url": server, "token": secret, loginIDKey: marker}, nil
+	})
+}
+
+// rotation is one successor token for a request that carried Old.
+type rotation struct {
+	// Path is the config file and Server the origin the request went to.
 	Path, Server string
-	// Secret is the new token. Replaces is the token it succeeds: empty for a
-	// sign-in, which replaces whatever is saved, else the secret the request
-	// that was rotated carried.
-	Secret, Replaces string
-	// Session and Cursor move the rotating chat's inbox cursor along with a
-	// rotation.
+	Old, Secret  string
+	// Session and Cursor move the rotating chat's inbox cursor along.
 	Session, Cursor string
 	Now             time.Time
 }
 
-// saveToken is the one place that saves a token. Under the file's lock it
-// writes a sign-in as it is, and a rotation only when the file still holds the
-// server and the token the rotation started from: another terminal may have
-// signed in to another server or org meanwhile, and a successor of the old
-// credential would then sit beside the new one's URL. saved is false when a
-// rotation found the file changed and left it alone.
-func saveToken(w tokenWrite) (saved bool, err error) {
-	err = editConfig(w.Path, func(m map[string]string) (map[string]string, error) {
-		if w.Replaces != "" {
-			if m["token"] != w.Replaces || (m["api_url"] != "" && !sameServer(m["api_url"], w.Server)) {
-				return nil, nil
-			}
-			saved = true
-			return rotatedCursors(m, w.Replaces, w.Secret, w.Session, w.Cursor, w.Now), nil
+// saveRotation saves a successor token under the file's lock, only when the
+// file still holds the token the rotation started from and, when it names a
+// server, that server: another terminal may have signed in elsewhere
+// meanwhile. A file without a server gets the verified one, so the successor
+// is never left without an origin. saved is false when the file moved on and
+// was left alone.
+func saveRotation(r rotation) (saved bool, err error) {
+	if r.Old == "" {
+		return false, nil
+	}
+	err = editConfig(r.Path, func(m map[string]string) (map[string]string, error) {
+		if m["token"] != r.Old || (m["api_url"] != "" && !sameServer(m["api_url"], r.Server)) {
+			return nil, nil
 		}
 		saved = true
-		updates := map[string]string{"api_url": w.Server, "token": w.Secret}
-		if m["token"] != w.Secret || !sameServer(m["api_url"], w.Server) {
-			updates[loginIDKey] = rand.Text()
+		updates := rotatedCursors(m, r.Old, r.Secret, r.Session, r.Cursor, r.Now)
+		if m["api_url"] == "" {
+			updates["api_url"] = r.Server
 		}
 		return updates, nil
 	})

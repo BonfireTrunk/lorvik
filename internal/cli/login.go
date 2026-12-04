@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -92,7 +93,7 @@ Examples:
 			var res apitypes.TokenCreated
 			var s Settings
 			if strings.TrimSpace(in.Login) == "" && !cmd.Flags().Changed("password") {
-				res, s, err = a.githubLogin(cmd.Context(), target.APIURL, in, createOrg)
+				res, s, err = a.githubLogin(cmd.Context(), target, in, createOrg)
 			} else {
 				if strings.TrimSpace(in.Login) == "" {
 					return cmdutil.Usagef("a login is required: lorvik login <login>")
@@ -100,7 +101,7 @@ Examples:
 				if in.Password, err = a.readPassword(); err != nil {
 					return err
 				}
-				res, s, err = a.passwordLogin(cmd.Context(), target.APIURL, in, createOrg)
+				res, s, err = a.passwordLogin(cmd.Context(), target, in, createOrg)
 			}
 			if err != nil {
 				return err
@@ -157,8 +158,8 @@ func (a *app) trustBoundServer(ctx context.Context) (Settings, error) {
 // passwordLogin exchanges a login and password for a token and saves it, with
 // the server URL, in the user config. It drops any cached client so the next
 // command picks up the new token. Callers print the outcome.
-func (a *app) passwordLogin(ctx context.Context, server string, in apitypes.Login, createOrg string) (apitypes.TokenCreated, Settings, error) {
-	c, err := a.anonClient(server)
+func (a *app) passwordLogin(ctx context.Context, target Settings, in apitypes.Login, createOrg string) (apitypes.TokenCreated, Settings, error) {
+	c, err := a.anonClient(target.APIURL)
 	if err != nil {
 		return apitypes.TokenCreated{}, Settings{}, err
 	}
@@ -166,22 +167,30 @@ func (a *app) passwordLogin(ctx context.Context, server string, in apitypes.Logi
 	if err != nil {
 		return apitypes.TokenCreated{}, Settings{}, err
 	}
-	return a.finishLogin(ctx, c, res, in.TokenName, createOrg)
+	return a.finishLogin(ctx, c, target, res, in.TokenName, createOrg)
 }
 
-// saveLogin writes a minted token and the server that issued it, which is
-// the client's, to the user config and drops the cached client.
-func (a *app) saveLogin(c *client.Client, res apitypes.TokenCreated) (apitypes.TokenCreated, Settings, error) {
-	s, err := a.settings()
-	if err != nil {
-		return apitypes.TokenCreated{}, Settings{}, err
+// saveLogin writes a minted token to the user config, with the server that
+// issued it (the client's) and whose sign-in it is. It asks GET /me once with
+// the new token for the org and user; when that fails the sign-in still
+// succeeds and is marked by the token's fingerprint. The approved target
+// carries through, so nothing read after the exchange can change where the
+// token is saved or make it fail to be. The cached client is dropped.
+func (a *app) saveLogin(ctx context.Context, c *client.Client, target Settings, res apitypes.TokenCreated) (apitypes.TokenCreated, Settings, error) {
+	target.APIURL = c.BaseURL()
+	marker := tokenMarker(res.Secret)
+	c.SetToken(res.Secret)
+	mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	if me, err := c.Me(mctx); err == nil && me.Org.ID != "" && me.Actor.ID != "" {
+		marker = meMarker(me)
 	}
-	s.APIURL = c.BaseURL()
-	if _, err := saveToken(tokenWrite{Path: userConfigPath(a.getenv), Server: s.APIURL, Secret: res.Secret}); err != nil {
+	cancel()
+	if err := saveSignIn(userConfigPath(a.getenv), target.APIURL, res.Secret, marker); err != nil {
 		return apitypes.TokenCreated{}, Settings{}, fmt.Errorf("signed in but could not save the token: %w", err)
 	}
 	a.cl = nil
-	return res, s, nil
+	a.sign = nil
+	return res, target, nil
 }
 
 // storeToken writes a given secret and the approved server URL to the config
@@ -195,7 +204,7 @@ func (a *app) storeToken(secret string, target Settings, in apitypes.Login, args
 		return cmdutil.Usagef("--token stores a secret as it is; do not combine it with a login, --org or --token-name")
 	}
 	path := userConfigPath(a.getenv)
-	if _, err := saveToken(tokenWrite{Path: path, Server: target.APIURL, Secret: secret}); err != nil {
+	if err := saveSignIn(path, target.APIURL, secret, tokenMarker(secret)); err != nil {
 		return fmt.Errorf("could not save the token: %w", err)
 	}
 	if a.asJSON {

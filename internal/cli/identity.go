@@ -135,6 +135,9 @@ func (a *app) agentToken(s Settings, refused string) (Settings, error) {
 			fresh = cur
 			return nil, nil
 		}
+		if err := a.reloadLogin(id); err != nil {
+			return nil, err
+		}
 		stale := cur
 		if !ours {
 			cur = map[string]string{}
@@ -157,6 +160,24 @@ func (a *app) agentToken(s Settings, refused string) (Settings, error) {
 	s.Token, id.ID, id.Joined = fresh["token"], fresh["agent_id"], splitList(fresh["joined"])
 	id.Expires, _ = time.Parse(time.RFC3339, fresh["token_expires_at"])
 	return s, nil
+}
+
+// reloadLogin reads your login again before it is used to make or renew the
+// agent. A process that outlives a rotation of your token, or a sign-in of
+// the same person, goes on with the saved successor; one whose sign-in has
+// changed to another person, org or server ends with an error instead of
+// minting for the old account over the new one's agent file.
+func (a *app) reloadLogin(id *agentIdentity) error {
+	m, err := readTOMLFile(userConfigPath(a.getenv))
+	if err != nil {
+		return err
+	}
+	if m["token"] == "" || m[loginIDKey] != id.LoginID || (m["api_url"] != "" && !sameServer(m["api_url"], id.LoginServer)) {
+		return &cmdutil.ExitError{Code: cmdutil.ExitUnauthorized, Err: fmt.Errorf(
+			"your lorvik sign-in changed since this %s chat started, so its agent %s can no longer be renewed here; start this chat or listener again", id.Harness, id.Name)}
+	}
+	id.LoginToken = m["token"]
+	return nil
 }
 
 // renewAgent renews the harness agent's token on c once it nears expiry, for
@@ -241,10 +262,10 @@ func (a *app) mintAgentToken(cur map[string]string, id *agentIdentity, now time.
 // an answer to the agent's registration or renewal. These calls may be the
 // first made with the login inside its rotation window, and the successor
 // comes only once: unsaved, the login stops working a day later and the agent
-// with it. The save fails closed like any rotation (saveToken).
+// with it. The save fails closed like any rotation (saveRotation).
 func (a *app) loginRotated(id *agentIdentity, now time.Time) func(string) {
 	return func(secret string) {
-		saved, err := saveToken(tokenWrite{Path: userConfigPath(a.getenv), Server: id.LoginServer, Secret: secret, Replaces: id.LoginToken, Now: now})
+		saved, err := saveRotation(rotation{Path: userConfigPath(a.getenv), Server: id.LoginServer, Secret: secret, Old: id.LoginToken, Now: now})
 		switch {
 		case err != nil:
 			fmt.Fprintf(a.errOut(), "lorvik: the server rotated your login token but it could not be saved: %v\n", err)

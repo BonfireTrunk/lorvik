@@ -2,12 +2,19 @@ package cli
 
 import (
 	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
+	"github.com/BonfireTrunk/lorvik/internal/cli/cmdutil"
+	"github.com/BonfireTrunk/lorvik/internal/client"
 )
 
 // A rotation answer that arrives after another terminal signed in to another
@@ -57,7 +64,9 @@ func TestLoginSavesTheServerThatIssuedTheToken(t *testing.T) {
 	var h *harness
 	srv := serve(t, map[string]http.HandlerFunc{
 		"POST /api/v1/login": func(w http.ResponseWriter, r *http.Request) {
-			write(t, filepath.Join(h.cwd, bindingFile), "api_url = \"http://other.example:9\"\n")
+			if err := os.WriteFile(filepath.Join(h.cwd, bindingFile), []byte("api_url = \"http://other.example:9\"\n"), 0o600); err != nil {
+				t.Error(err)
+			}
 			reply(201, apitypes.TokenCreated{Token: apitypes.Token{Prefix: "lvk_u_NEW"}, Secret: "lvk_u_NEWsecret"})(w, r)
 		},
 	})
@@ -102,6 +111,9 @@ func TestStoringTheSameTokenAgainKeepsTheHarnessAgent(t *testing.T) {
 	t.Parallel()
 	s := &agentServer{t: t, join: apitypes.JoinResult{Project: "p", Status: "member"}}
 	h := newAgentHarness(t, s)
+	if err := h.run(t, "login", "--token", humanToken); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.run(t, "ls"); err != nil {
 		t.Fatal(err)
 	}
@@ -171,22 +183,328 @@ func TestQueuedWriteIsSentOnlyUnderTheSignInThatQueuedIt(t *testing.T) {
 	}
 }
 
-func TestEntryOfAnOlderCliIsNotSentUnderANewSignIn(t *testing.T) {
+// The binding may turn unreadable while the exchange runs; the token already
+// issued is still saved, under the server that was approved.
+func TestLoginSavesTheTokenWhenTheBindingBreaksDuringTheExchange(t *testing.T) {
+	t.Parallel()
+	var h *harness
+	srv := serve(t, map[string]http.HandlerFunc{
+		"POST /api/v1/login": func(w http.ResponseWriter, r *http.Request) {
+			if err := os.WriteFile(filepath.Join(h.cwd, bindingFile), []byte("not toml\n"), 0o600); err != nil {
+				t.Error(err)
+			}
+			reply(201, apitypes.TokenCreated{Token: apitypes.Token{Prefix: "lvk_u_NEW"}, Secret: "lvk_u_NEWsecret"})(w, r)
+		},
+	})
+	h = newHarness(t, nil)
+	h.env["LORVIK_PASSWORD"] = "pw"
+	write(t, filepath.Join(h.cwd, bindingFile), "api_url = \""+srv.URL+"\"\n")
+	h.setConfig(t, map[string]string{"api_url": srv.URL, "token": "lvk_u_old"})
+	if err := h.run(t, "login", "ana"); err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	if cfg := h.configMap(t); cfg["token"] != "lvk_u_NEWsecret" || cfg["api_url"] != srv.URL {
+		t.Errorf("config = %v, want the issued token beside the approved server", cfg)
+	}
+}
+
+func TestLoginRefusesAnEmptyIssuedSecret(t *testing.T) {
+	t.Parallel()
+	srv := serve(t, map[string]http.HandlerFunc{"POST /api/v1/login": reply(201, apitypes.TokenCreated{})})
+	h := newHarness(t, nil)
+	h.env["LORVIK_PASSWORD"] = "pw"
+	h.env["LORVIK_API_URL"] = srv.URL
+	h.setConfig(t, map[string]string{"api_url": srv.URL, "token": "lvk_u_keep"})
+	if err := h.run(t, "login", "ana"); err == nil {
+		t.Error("login succeeded without an issued secret")
+	}
+	if got := h.configMap(t)["token"]; got != "lvk_u_keep" {
+		t.Errorf("token = %q, want the saved one kept", got)
+	}
+}
+
+// signInServer answers password login with the secret named by who and /me
+// with the org and user that secret belongs to.
+type signInServer struct {
+	mu      sync.Mutex
+	secret  string
+	me      map[string]apitypes.Me
+	meFails bool
+}
+
+func (s *signInServer) as(secret string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.secret = secret
+}
+
+func (s *signInServer) routes() map[string]http.HandlerFunc {
+	return map[string]http.HandlerFunc{
+		"POST /api/v1/login": func(w http.ResponseWriter, r *http.Request) {
+			s.mu.Lock()
+			secret := s.secret
+			s.mu.Unlock()
+			reply(201, apitypes.TokenCreated{Token: apitypes.Token{Prefix: "p"}, Secret: secret})(w, r)
+		},
+		"GET /api/v1/me": func(w http.ResponseWriter, r *http.Request) {
+			s.mu.Lock()
+			me, ok := s.me[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+			fails := s.meFails
+			s.mu.Unlock()
+			if fails || !ok {
+				problem(500, apitypes.Problem{Title: "boom"})(w, r)
+				return
+			}
+			reply(200, me)(w, r)
+		},
+	}
+}
+
+func meOf(org, user string) apitypes.Me {
+	return apitypes.Me{Org: apitypes.Org{ID: org}, Actor: apitypes.Actor{Kind: "user", ID: user}}
+}
+
+// The marker says whose sign-in it is: the same person and org again, with a
+// new token, is the same; another person or org is not; a failed /me falls
+// back to the token's fingerprint and the sign-in still succeeds.
+func TestSignInMarkerIsOrgAndUserFromTheServer(t *testing.T) {
+	t.Parallel()
+	ss := &signInServer{me: map[string]apitypes.Me{"sA1": meOf("1", "u1"), "sA2": meOf("1", "u1"), "sB": meOf("2", "u2")}}
+	srv := serve(t, ss.routes())
+	h := newHarness(t, nil)
+	h.env["LORVIK_PASSWORD"] = "pw"
+	h.env["LORVIK_API_URL"] = srv.URL
+	marker := func(secret string) string {
+		t.Helper()
+		ss.as(secret)
+		if err := h.run(t, "login", "ana"); err != nil {
+			t.Fatal(err)
+		}
+		return h.configMap(t)[loginIDKey]
+	}
+	a1, b, a2 := marker("sA1"), marker("sB"), marker("sA2")
+	if a1 != "1/u1" || b != "2/u2" || a2 != a1 {
+		t.Errorf("markers = %q, %q, %q, want 1/u1, 2/u2, 1/u1", a1, b, a2)
+	}
+	ss.mu.Lock()
+	ss.meFails = true
+	ss.mu.Unlock()
+	if got := marker("sA3"); got != tokenMarker("sA3") {
+		t.Errorf("marker after a failed /me = %q, want the token fingerprint", got)
+	}
+}
+
+// Real sign-ins A, B, A again: the queued write of A waits through B and goes
+// out once A is back, with a new token.
+func TestQueuedWriteSurvivesSwitchingAccountsAndBack(t *testing.T) {
 	t.Parallel()
 	f := newFakeAPI(t)
-	h := newQueueHarness(t, f.srv.URL)
-	h.seed(t, f.srv.URL, commentEntry("OLD", 7))
-	h.setConfig(t, map[string]string{"login_id": "org-b"})
+	ss := &signInServer{me: map[string]apitypes.Me{"sA1": meOf("1", "u1"), "sA2": meOf("1", "u1"), "sB": meOf("2", "u2")}}
+	mux := http.NewServeMux()
+	for pat, hnd := range ss.routes() {
+		mux.HandleFunc(pat, hnd)
+	}
+	mux.Handle("/", f.srv.Config.Handler)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	h := newQueueHarness(t, srv.URL)
+	h.env["LORVIK_PASSWORD"] = "pw"
+	login := func(secret string) {
+		t.Helper()
+		ss.as(secret)
+		if err := h.run(t, "login", "ana"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	login("sA1")
+	f.failWhen(503, isWrite)
+	if err := h.run(t, "comment", "7", "-m", "for A"); err != nil {
+		t.Fatal(err)
+	}
+	f.heal()
+	login("sB")
+	n := len(f.rec.calls())
 	if err := h.run(t, "sync"); err != nil {
 		t.Fatal(err)
 	}
-	if slices.ContainsFunc(f.rec.calls(), func(c string) bool { return strings.Contains(c, "/comments") }) {
-		t.Errorf("calls = %v, the old entry went out under the new sign-in", f.rec.calls())
+	if slices.ContainsFunc(f.rec.calls()[n:], func(c string) bool { return strings.Contains(c, "/comments") }) {
+		t.Error("A's comment went out under B")
 	}
-	if !strings.Contains(h.errOut.String(), "older lorvik") {
-		t.Errorf("stderr = %q, want a word about the older CLI", h.errOut.String())
+	login("sA2")
+	if err := h.run(t, "sync"); err != nil {
+		t.Fatal(err)
 	}
-	if es := h.queue(t, f.srv.URL); len(es) != 1 {
-		t.Errorf("queue = %+v, want the entry kept", es)
+	if es := h.queue(t, srv.URL); len(es) != 0 {
+		t.Errorf("queue = %+v, want A's comment sent once A signed in again", es)
+	}
+}
+
+// The request failed under A; a sign-in as B lands before the entry is
+// queued. The entry is A's.
+func TestQueuedEntryBelongsToTheSignInOfItsRequest(t *testing.T) {
+	t.Parallel()
+	var h *harness
+	srv := serve(t, map[string]http.HandlerFunc{
+		"POST /api/v1/projects/demo/cards/7/comments": func(w http.ResponseWriter, r *http.Request) {
+			h.setConfig(t, map[string]string{"login_id": "org-b", "token": "lvk_u_B"})
+			problem(503, apitypes.Problem{Title: "down"})(w, r)
+		},
+	})
+	h = newQueueHarness(t, srv.URL)
+	h.setConfig(t, map[string]string{"login_id": "org-a"})
+	if err := h.run(t, "comment", "7", "-m", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if es := h.queue(t, srv.URL); len(es) != 1 || es[0].Login != "org-a" {
+		t.Errorf("queue = %+v, want one entry of org-a", es)
+	}
+}
+
+// A request that carried no token has nothing to rotate: its answer's header
+// must not replace the sign-in another terminal saved meanwhile.
+func TestTokenlessResponseNeverReplacesASignIn(t *testing.T) {
+	t.Parallel()
+	var h *harness
+	srv := serve(t, map[string]http.HandlerFunc{
+		"GET /healthz": func(w http.ResponseWriter, r *http.Request) {
+			h.setConfig(t, map[string]string{"api_url": "http://other.example:9", "token": "lvk_u_OTHER"})
+			w.Header().Set(apitypes.HeaderToken, newSecret)
+			reply(200, apitypes.Health{})(w, r)
+		},
+		"GET /api/v1/healthz": func(w http.ResponseWriter, r *http.Request) {
+			h.setConfig(t, map[string]string{"api_url": "http://other.example:9", "token": "lvk_u_OTHER"})
+			w.Header().Set(apitypes.HeaderToken, newSecret)
+			reply(200, apitypes.Health{})(w, r)
+		},
+	})
+	h = newHarness(t, srv)
+	h.f.Client = func() (*client.Client, error) { return client.New(srv.URL, "") }
+	if err := h.run(t, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := h.configMap(t); cfg["token"] != "lvk_u_OTHER" || cfg["api_url"] != "http://other.example:9" {
+		t.Errorf("config = %v, want the other terminal's sign-in untouched", cfg)
+	}
+}
+
+// A config with a token and no server gets the server the rotation came from,
+// so the successor is not left without an origin.
+func TestRotationBindsASuccessorToItsIssuer(t *testing.T) {
+	t.Parallel()
+	srv := serve(t, map[string]http.HandlerFunc{
+		"GET /api/v1/me":     rotatingServer(t, &recorder{}),
+		"GET /api/v1/actors": reply(200, fixtureActors()),
+	})
+	h := newHarness(t, srv)
+	h.useToken(srv, false)
+	if err := h.run(t, "me"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := h.configMap(t); cfg["token"] != newSecret || cfg["api_url"] != srv.URL {
+		t.Errorf("config = %v, want the successor beside %s", cfg, srv.URL)
+	}
+}
+
+// Another account signs in while a command's output is being delivered: the
+// cursor read under the old token is not written under the new one.
+func TestCursorIsNotMovedUnderAnotherSignIn(t *testing.T) {
+	t.Parallel()
+	var h *harness
+	srv := serve(t, map[string]http.HandlerFunc{
+		"GET /api/v1/inbox": func(w http.ResponseWriter, r *http.Request) {
+			h.setConfig(t, map[string]string{"token": "lvk_u_BBBBBBBBBBBBBBBB", "login_id": "org-b"})
+			reply(200, fixtureInbox())(w, r)
+		},
+		"GET /api/v1/actors": reply(200, fixtureActors()),
+	})
+	h = newHarness(t, srv)
+	h.useToken(srv, false)
+	h.setConfig(t, map[string]string{"login_id": "org-a"})
+	if err := h.run(t, "inbox"); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := h.config(t); strings.Contains(cfg, "cursor_lvk_u_BBBBBB") {
+		t.Errorf("config = %q, the old sign-in's cursor was written under the new token", cfg)
+	}
+}
+
+// A follower whose sign-in changed ends with a clear message and leaves the
+// new account's agent file alone.
+func TestFollowerEndsWhenTheSignInChanged(t *testing.T) {
+	t.Parallel()
+	var elapsed atomic.Int64
+	var h *harness
+	s := &agentServer{t: t, extra: map[string]http.HandlerFunc{
+		"GET /api/v1/events": reply(200, apitypes.EventList{Items: []apitypes.Event{plainEvent("5", 5)}}),
+		"GET /api/v1/inbox":  reply(200, apitypes.Inbox{Cursor: "6", Events: []apitypes.Event{plainEvent("6", 6)}}),
+		"GET /api/v1/events/stream": func(w http.ResponseWriter, _ *http.Request) {
+			h.setConfig(t, map[string]string{"login_id": "someone-else", "token": "lvk_u_other"})
+			elapsed.Store(int64(55 * time.Minute))
+			w.Header().Set("Content-Type", "text/event-stream")
+		},
+	}}
+	h = newAgentHarness(t, s)
+	h.f.Now = func() time.Time { return fixedNow.Add(time.Duration(elapsed.Load())) }
+	err := h.run(t, "inbox", "--follow", "--once")
+	if cmdutil.ExitCode(err) != cmdutil.ExitUnauthorized || !strings.Contains(err.Error(), "sign-in changed") {
+		t.Fatalf("err = %v, want exit 5 saying the sign-in changed", err)
+	}
+	if slices.Contains(paths(s.rec.calls()), "POST /api/v1/tokens") {
+		t.Errorf("calls = %v, want no renewal for the old sign-in", paths(s.rec.calls()))
+	}
+}
+
+// A listener started while the server is down waits for it, also when the
+// agent still has to be registered first.
+func TestFollowRetriesTheAgentSetupThroughAnOutage(t *testing.T) {
+	t.Parallel()
+	var regs atomic.Int32
+	s := &agentServer{t: t, registerDown: &regs, extra: map[string]http.HandlerFunc{
+		"GET /api/v1/events": reply(200, apitypes.EventList{Items: []apitypes.Event{plainEvent("5", 5)}}),
+		"GET /api/v1/inbox":  reply(200, apitypes.Inbox{Cursor: "8", Events: []apitypes.Event{wakeEvent("8", 42)}}),
+		"GET /api/v1/actors": reply(200, fixtureActors()),
+	}}
+	regs.Store(2)
+	h := newAgentHarness(t, s)
+	h.f.Sleep = func(time.Duration) {}
+	if err := h.run(t, "inbox", "--follow", "--once"); err != nil {
+		t.Fatalf("follow: %v\n%s", err, h.errOut.String())
+	}
+	if strings.Count(h.errOut.String(), "retrying in") != 2 || !strings.Contains(h.out.String(), "commented on #42") {
+		t.Errorf("stderr %q stdout %q, want two retries then the wake event", h.errOut.String(), h.out.String())
+	}
+}
+
+// --from now with --project is a usage error even before anyone is signed in.
+func TestFromNowFlagsAreCheckedBeforeSigningIn(t *testing.T) {
+	t.Parallel()
+	s := &agentServer{t: t}
+	h := newAgentHarness(t, s)
+	write(t, filepath.Join(h.xdg, "lorvik", "config.toml"), "")
+	err := h.run(t, "-p", "p", "inbox", "--from", "now")
+	if cmdutil.ExitCode(err) != 2 || len(s.rec.calls()) != 0 {
+		t.Errorf("err = %v (exit %d), calls %v, want a usage error and no request", err, cmdutil.ExitCode(err), s.rec.calls())
+	}
+}
+
+// The binding is replaced by a rename, never written through: a link that
+// appeared after the early check keeps its target intact.
+func TestBindingIsReplacedNotWrittenThrough(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "shared.toml")
+	write(t, target, "keep = \"me\"\n")
+	link := filepath.Join(dir, bindingFile)
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	if err := writeFileAtomicMode(link, []byte("project = \"p\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(target); string(b) != "keep = \"me\"\n" {
+		t.Errorf("shared target = %q, want it untouched", b)
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink != 0 || fi.Mode().Perm() != 0o644 {
+		t.Errorf("binding = %v, %v, want a regular 0644 file", fi, err)
 	}
 }

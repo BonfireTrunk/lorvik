@@ -69,7 +69,7 @@ func newFakeAPI(t *testing.T) *fakeAPI {
 		"GET /api/v1/projects/demo/cards/{n}":             gate(reply(200, queueCard())),
 		"POST /api/v1/projects/demo/cards/{n}/transition": gate(reply(200, queueCard())),
 		"POST /api/v1/projects/demo/cards/{n}/comments":   gate(reply(201, apitypes.Comment{ID: "9", Card: 12, Body: "x"})),
-		"POST /api/v1/projects/demo/cards":                gate(reply(201, apitypes.Card{Number: 45, Project: "demo", Kind: "task", Status: "backlog", Title: "Fix login", Priority: "normal"})),
+		"POST /api/v1/projects/demo/cards":                gate(reply(201, apitypes.Card{ID: "5002", Number: 45, Project: "demo", Kind: "task", Status: "backlog", Title: "Fix login", Priority: "normal"})),
 		"GET /api/v1/actors":                              reply(200, apitypes.Actors{}),
 	}))
 	return f
@@ -1403,6 +1403,20 @@ func TestReplayedAddThroughAWriteToReadRedirectStaysQueued(t *testing.T) {
 	}
 	if strings.Contains(h.out.String(), "sent") {
 		t.Errorf("stdout = %q, must not report the add as sent", h.out.String())
+	}
+}
+
+// An answer with a number but no id is no acknowledgement: the add stays.
+func TestReplayedAddNeedsACardIDAndNumber(t *testing.T) {
+	t.Parallel()
+	srv := serve(t, map[string]http.HandlerFunc{"POST /api/v1/projects/demo/cards": reply(201, map[string]any{"number": 7})})
+	h := newQueueHarness(t, srv.URL)
+	h.seed(t, srv.URL, addEntry("A", "Fix login"))
+	if err := h.run(t, "sync"); err == nil {
+		t.Fatal("sync succeeded on an answer without a card id")
+	}
+	if es := h.queue(t, srv.URL); len(es) != 1 {
+		t.Errorf("queue = %+v, want the add kept", es)
 	}
 }
 

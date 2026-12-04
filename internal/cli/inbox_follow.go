@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
+	"github.com/BonfireTrunk/lorvik/internal/cli/cmdutil"
 	"github.com/BonfireTrunk/lorvik/internal/client"
 )
 
@@ -60,6 +61,32 @@ func (a *app) followInbox(ctx context.Context, c *client.Client, limit int, once
 		held: a.printHeld,
 	}
 	return f.run(ctx)
+}
+
+// followClient builds the command's client, retrying while the server cannot
+// be reached: a listener started during an outage, or whose agent must be
+// registered or renewed first, waits for the server like later reads do
+// instead of ending. It returns ctx's error when ctx ended, and any error a
+// retry would repeat.
+func (a *app) followClient(ctx context.Context) (*client.Client, error) {
+	delay := followMinBackoff
+	for {
+		c, err := a.client()
+		if err == nil {
+			return c, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !unreachable(err) {
+			return nil, err
+		}
+		fmt.Fprintf(a.errOut(), "lorvik: inbox --follow: %v; retrying in %s\n", err, delay)
+		if err := a.sleep(ctx, delay); err != nil {
+			return nil, err
+		}
+		delay = min(delay*2, followMaxBackoff)
+	}
 }
 
 // printWake writes one line per event and returns only once they are all out,
@@ -141,6 +168,9 @@ func (f *follower) pause(ctx context.Context, err error, began time.Time, delay 
 
 // permanent reports a client error that a retry would repeat.
 func permanent(err error) bool {
+	if ee, ok := errors.AsType[*cmdutil.ExitError](err); ok && ee.Code == cmdutil.ExitUnauthorized {
+		return true
+	}
 	ae, ok := errors.AsType[*client.APIError](err)
 	return ok && ae.Status >= 400 && ae.Status < 500 &&
 		ae.Status != http.StatusRequestTimeout && ae.Status != http.StatusTooManyRequests

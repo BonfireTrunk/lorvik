@@ -191,19 +191,26 @@ func (a *app) syncSend(cmd *cobra.Command) error {
 	var stop error
 	earlier := 0
 	if o.exists() {
+		c, apiSlug, err := a.api()
+		if err != nil {
+			return err
+		}
+		// The queue is the one the client was made for, and the owner is the
+		// client's credential's: a sign-in elsewhere since the command began
+		// cannot make it send entries as another account.
 		who, ok := a.outboxOwner()
 		if !ok {
 			return errors.New("cannot tell whose entries are yours: the agent has no id yet")
+		}
+		server, slug = a.sign.server, apiSlug
+		if o, err = a.outboxAt(server, slug); err != nil {
+			return err
 		}
 		start, err := o.read()
 		if err != nil {
 			return err
 		}
 		o.warnBad(a.errOut(), start)
-		c, _, err := a.api()
-		if err != nil {
-			return err
-		}
 		mine := func(e outboxEntry) bool {
 			return e.raw == "" && who.owns(e) && sameServer(e.Server, server) && e.Project == slug
 		}

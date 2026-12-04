@@ -123,6 +123,12 @@ func TestChatNameSources(t *testing.T) {
 			want:   chatName{Off: true},
 		},
 		{
+			name:   "an empty switch counts as off, not as a missing one",
+			env:    map[string]string{envSessionName: "mine"},
+			config: "session_names = \"\"\n",
+			want:   chatName{Off: true},
+		},
+		{
 			name:   "a number counts as off, not as a missing switch",
 			env:    map[string]string{envSessionName: "mine"},
 			config: "session_names = 0\n",

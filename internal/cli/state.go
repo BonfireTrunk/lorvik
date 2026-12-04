@@ -156,15 +156,18 @@ func (a *app) saveCursor(cursor string) error {
 	if sessionCursorKey(token, a.cl.Session) == "" {
 		return fmt.Errorf("no token to store the inbox cursor under; run `lorvik login` or set LORVIK_TOKEN")
 	}
-	s, err := a.settings()
-	if err != nil {
-		return err
-	}
-	err = editConfig(s.ConfigPath, func(m map[string]string) (map[string]string, error) {
+	sg := a.sign
+	err := editConfig(sg.path, func(m map[string]string) (map[string]string, error) {
 		token := token
-		// Another chat renewed the file's token since this one read it; its
-		// cursors moved to the new token, so this one follows them there.
-		if !s.TokenFromEnv && m["token"] != "" && m["token"] != token {
+		if !sg.fromEnv && m["token"] != "" && m["token"] != token {
+			// The file's token changed since this command started. It is a
+			// rotation by another chat of the same sign-in when marker and
+			// server agree; its cursors moved to the new token, so this one
+			// follows them. Otherwise another account or server signed in,
+			// and a cursor read under the old one must not move its feed.
+			if m[loginIDKey] != sg.login || (m["api_url"] != "" && !sameServer(m["api_url"], sg.server)) {
+				return nil, nil
+			}
 			token = m["token"]
 		}
 		key := sessionCursorKey(token, a.cl.Session)
@@ -210,7 +213,7 @@ func (a *app) tokenRotated(c *client.Client, s Settings) func(string) {
 			fmt.Fprintln(a.errOut(), "lorvik: the server rotated your token; LORVIK_TOKEN stops working in 24h; store the token in the config file or mint a new one with lorvik token create")
 			return
 		}
-		saved, err := saveToken(tokenWrite{Path: s.ConfigPath, Server: server, Secret: secret, Replaces: old, Session: c.Session, Cursor: c.Cursor, Now: a.f.Time()})
+		saved, err := saveRotation(rotation{Path: s.ConfigPath, Server: server, Secret: secret, Old: old, Session: c.Session, Cursor: c.Cursor, Now: a.f.Time()})
 		switch {
 		case err != nil:
 			fmt.Fprintf(a.errOut(), "lorvik: the server rotated your token but it could not be saved: %v\n", err)

@@ -55,8 +55,8 @@ func (e githubError) describe() string {
 
 // githubLogin signs in through GitHub's device flow and exchanges the GitHub
 // access token for a Lorvik token. The GitHub token is dropped on return.
-func (a *app) githubLogin(ctx context.Context, server string, in apitypes.Login, createOrg string) (apitypes.TokenCreated, Settings, error) {
-	c, err := a.anonClient(server)
+func (a *app) githubLogin(ctx context.Context, target Settings, in apitypes.Login, createOrg string) (apitypes.TokenCreated, Settings, error) {
+	c, err := a.anonClient(target.APIURL)
 	if err != nil {
 		return apitypes.TokenCreated{}, Settings{}, err
 	}
@@ -75,7 +75,7 @@ func (a *app) githubLogin(ctx context.Context, server string, in apitypes.Login,
 	if err != nil {
 		return apitypes.TokenCreated{}, Settings{}, err
 	}
-	return a.finishLogin(ctx, c, res, in.TokenName, createOrg)
+	return a.finishLogin(ctx, c, target, res, in.TokenName, createOrg)
 }
 
 // deviceFlow runs GitHub's device authorization grant and returns the user

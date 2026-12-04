@@ -8,7 +8,8 @@ pi -e /absolute/path/to/lorvik-wake.ts
 ```
 
 Install it once; loading both the global copy and `-e` creates two listeners.
-Put this revision's `lorvik` CLI (with `PI_SESSION_ID` detection) on Pi's PATH.
+Put this revision's `lorvik` CLI (with `PI_SESSION_ID` detection) in an absolute
+PATH directory of Pi's environment: empty and relative entries are ignored.
 Start in a directory with a `.lorvik.toml` in it or an ancestor.
 Leave `LORVIK_CONFIG` and `LORVIK_TOKEN` unset. The listener runs with Pi's
 `PI_SESSION_ID`, so the CLI recognises the chat and acts as the agent
@@ -35,7 +36,7 @@ inheriting another harness's session variables when launching Pi.
 Pi emits `session_shutdown` then `session_start` for new, resumed, forked, and
 reloaded sessions. The old listener and pending batch are stopped before the new
 one starts. The child stays in Pi's process group. On an abrupt Pi death, its
-next stdout write encounters a closed pipe. If the listener exits independently,
+stdin (a pipe the extension keeps open, with `--exit-on-eof`) closes and the listener exits. If the listener exits independently,
 its last nonempty stderr line is notified once and it stays stopped. Fix the
 cause and reload the extension or reopen the session to re-arm it. Transient
 network retries belong to the CLI.

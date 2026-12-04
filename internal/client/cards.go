@@ -77,8 +77,8 @@ func (c *Client) GetCardPage(ctx context.Context, slug string, n int64) (apitype
 func (c *Client) CreateCard(ctx context.Context, slug string, in apitypes.CreateCard) (apitypes.Card, error) {
 	var out apitypes.Card
 	err := c.do(ctx, http.MethodPost, "/projects/"+seg(slug)+"/cards", in, &out)
-	if err == nil && out.Number == 0 {
-		return apitypes.Card{}, fmt.Errorf("create card: the server answered without a card")
+	if err == nil && (out.ID == "" || out.Number <= 0) {
+		return apitypes.Card{}, fmt.Errorf("create card: the server answered without a card id and number")
 	}
 	return out, err
 }
@@ -174,7 +174,11 @@ func (c *Client) ListComments(ctx context.Context, slug string, n int64, p Histo
 
 // CreateComment calls POST .../comments.
 func (c *Client) CreateComment(ctx context.Context, slug string, n int64, body string) (apitypes.Comment, error) {
-	return call[apitypes.Comment](ctx, c, http.MethodPost, cardPath(slug, n, "/comments"), apitypes.CreateComment{Body: body})
+	out, err := call[apitypes.Comment](ctx, c, http.MethodPost, cardPath(slug, n, "/comments"), apitypes.CreateComment{Body: body})
+	if err == nil && out.ID == "" {
+		return apitypes.Comment{}, fmt.Errorf("create comment: the server answered without a comment")
+	}
+	return out, err
 }
 
 func cardFilterValues(p apitypes.CardFilter) url.Values {
