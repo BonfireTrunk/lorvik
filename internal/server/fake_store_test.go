@@ -1121,7 +1121,7 @@ func (f *fakeStore) ListUnfolded(_ context.Context, projectID domain.ID, page qu
 	defer f.mu.Unlock()
 	var rows []domain.Card
 	for _, c := range f.cards {
-		if c.ProjectID == projectID && c.Status == domain.StatusDone && c.ParentID == nil && c.Fold == nil {
+		if c.ProjectID == projectID && c.Status == domain.StatusDone && c.ParentID == nil && c.Fold == nil && (c.Kind != domain.KindQuestion || c.Question == nil || c.Question.AnsweredAt == nil) {
 			rows = append(rows, *c)
 		}
 	}

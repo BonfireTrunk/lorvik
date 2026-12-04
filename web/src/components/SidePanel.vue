@@ -2,7 +2,7 @@
 import { useModalDialog } from '../composables/useModalDialog'
 import IconX from '~icons/lucide/x'
 
-defineProps<{ labelledby: string; keymap?: string }>()
+defineProps<{ labelledby: string; keymap?: string; wide?: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 
 // A modal <dialog> traps focus, makes the page behind inert and sits in the top
@@ -20,7 +20,8 @@ const { dialog: panel, dialogEvents } = useModalDialog(() => emit('close'), {
   <dialog
     ref="panel"
     tabindex="-1"
-    class="m-0 ml-auto flex h-full max-h-none w-full max-w-2xl flex-col border-l-2 border-fg bg-canvas p-0 text-fg backdrop:bg-scrim focus:outline-none"
+    class="m-0 ml-auto flex h-full max-h-none w-full flex-col border-l-2 border-fg bg-canvas p-0 text-fg backdrop:bg-scrim focus:outline-none"
+    :class="wide ? 'max-w-[clamp(42rem,55vw,64rem)]' : 'max-w-2xl'"
     :aria-labelledby="labelledby"
     :data-keymap="keymap"
     v-on="dialogEvents"

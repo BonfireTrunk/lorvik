@@ -109,8 +109,17 @@ func TestLoginRefusesAnUnknownLoginAWrongPasswordAndAnUnreadableHashAlike(t *tes
 			t.Errorf("security log lacks %q:\n%s", want, out)
 		}
 	}
-	for _, never := range []string{"ada", "nobody", "wrong password"} {
-		if strings.Contains(out, never) {
+	// A hash is random hex, which can spell "ada".
+	typed := out
+	for _, login := range []string{"ada", "nobody", "broken"} {
+		hashed := "login_hash=" + e.svc.limits.hash("log", login)
+		if !strings.Contains(out, hashed) {
+			t.Errorf("security log lacks the hash of %q:\n%s", login, out)
+		}
+		typed = strings.ReplaceAll(typed, hashed, "")
+	}
+	for _, never := range []string{"ada", "nobody", "broken", "wrong password"} {
+		if strings.Contains(typed, never) {
 			t.Errorf("security log holds %q:\n%s", never, out)
 		}
 	}
