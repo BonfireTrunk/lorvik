@@ -1,8 +1,9 @@
-# Self-host: Lorvik server plus Postgres.
-#   docker compose up -d
-#   open http://localhost:8080
-# Set LORVIK_POSTGRES_PASSWORD and LORVIK_VERSION (a released version, for
-# example 0.4.0) in a .env file next to this compose file.
+# Self-host: Lorvik server plus Postgres. The README's Self-host section has
+# the first-run steps: a .env file next to this one, `migrate up`, the first
+# user, then `docker compose up -d` and http://localhost:8080.
+# .env sets LORVIK_POSTGRES_PASSWORD and LORVIK_VERSION (a released version),
+# and one sign-in method: LORVIK_AUTH_PASSWORD=true, or the three GitHub
+# settings below.
 name: lorvik
 
 services:
@@ -31,6 +32,10 @@ services:
       LORVIK_HTTP_ADDR: ":8080"
       LORVIK_DATABASE_URL: postgres://lorvik:${LORVIK_POSTGRES_PASSWORD}@db:5432/lorvik?sslmode=disable
       LORVIK_LOG_FORMAT: json
+      LORVIK_AUTH_PASSWORD: ${LORVIK_AUTH_PASSWORD:-false}
+      LORVIK_GITHUB_CLIENT_ID: ${LORVIK_GITHUB_CLIENT_ID:-}
+      LORVIK_GITHUB_CLIENT_SECRET: ${LORVIK_GITHUB_CLIENT_SECRET:-}
+      LORVIK_PUBLIC_URL: ${LORVIK_PUBLIC_URL:-}
     ports:
       - "8080:8080"
 

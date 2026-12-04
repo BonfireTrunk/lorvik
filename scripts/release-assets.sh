@@ -29,9 +29,20 @@ if [ ! -f "dist/lorvikd_${RELEASE_VERSION}_linux_amd64.tar.gz" ]; then
   echo "release-assets: the build is not version $RELEASE_VERSION" >&2
   exit 1
 fi
-cp dist/*.tar.gz dist/checksums.txt "$assets_dir"/
-(cd "$assets_dir" && sha256sum --check --strict --quiet checksums.txt)
-if [ "$(ls -- "$assets_dir"/*.tar.gz | wc -l)" -ne "$(wc -l < "$assets_dir/checksums.txt")" ]; then
-  echo "release-assets: checksums.txt does not list exactly the archives" >&2
-  exit 1
-fi
+# The release matrix of .goreleaser.yaml: both programs for each OS and
+# architecture. The CLI archive name has no version, the server's has one.
+archives=()
+for os in linux darwin; do
+  for arch in amd64 arm64; do
+    archives+=("lorvik_${os}_${arch}.tar.gz" "lorvikd_${RELEASE_VERSION}_${os}_${arch}.tar.gz")
+  done
+done
+for f in "${archives[@]}"; do
+  if [ ! -f "dist/$f" ]; then
+    echo "release-assets: the build did not produce $f" >&2
+    exit 1
+  fi
+  cp "dist/$f" "$assets_dir"/
+done
+cp dist/checksums.txt "$assets_dir"/
+scripts/check-checksums.sh --exact "$assets_dir" "${archives[@]}"

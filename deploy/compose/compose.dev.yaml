@@ -1,4 +1,5 @@
 # Development database only. `task db:up` / `task db:down`.
+# It listens on this machine only (127.0.0.1): the password is checked in.
 # Connection string: postgres://lorvik:lorvik@localhost:5432/lorvik?sslmode=disable
 # Percona Distribution for PostgreSQL 19; data lives at /data/db in this image.
 # initdb/ also creates lorvik_test for the integration tests.
@@ -8,7 +9,7 @@ services:
   db:
     image: percona/percona-distribution-postgresql:19
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_DB: lorvik
       POSTGRES_USER: lorvik
