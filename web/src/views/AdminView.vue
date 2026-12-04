@@ -160,7 +160,7 @@ async function load(): Promise<void> {
     // The list omits roles; the detail endpoint carries the org role and project bindings. A revoked agent the caller
     // cannot manage is not shown, so it is not fetched.
     const shown = a.filter((x) => x.status !== 'revoked' || canManage(x))
-    agents.value = (await Promise.all(shown.map((x) => api.agent(x.id).catch(() => x)))).map(withChangedChats)
+    agents.value = await Promise.all(shown.map((x) => api.agent(x.id).then(withChangedChats, () => x)))
     tokens.value = t
     error.value = null
   } catch (e) {
@@ -254,16 +254,19 @@ const dutyOpen = reactive<Record<string, boolean>>({})
 const editOpen = reactive<Record<string, boolean>>({})
 // Chats whose rights were changed on this visit. Each stays where it was, so its row does not move under the person
 // editing it; the server stops listing a chat that loses its last right, so the row itself is kept too.
-const chatChanged = reactive<Record<string, { agent: string; old: boolean; session: AgentSession }>>({})
+const chatChanged = reactive<Record<string, { agent: string; old: boolean; at: number; session: AgentSession }>>({})
 
 function keepInPlace(a: Agent, label: string): void {
-  const session = a.sessions?.find((s) => s.label === label)
-  if (session) chatChanged[dutyKey(a, label)] ??= { agent: a.id, old: isOldChat(a, session), session: { ...session, grants: [] } }
+  const at = a.sessions?.findIndex((s) => s.label === label) ?? -1
+  const session = a.sessions?.[at]
+  if (session) chatChanged[dutyKey(a, label)] ??= { agent: a.id, old: isOldChat(a, session), at, session: { ...session, grants: [] } }
 }
 
 function withChangedChats(a: Agent): Agent {
   const gone = Object.values(chatChanged).filter((c) => c.agent === a.id && !a.sessions?.some((s) => s.label === c.session.label))
-  return gone.length ? { ...a, sessions: [...(a.sessions ?? []), ...gone.map((c) => c.session)] } : a
+  const sessions = [...(a.sessions ?? [])]
+  for (const c of gone.sort((x, y) => x.at - y.at)) sessions.splice(c.at, 0, c.session)
+  return { ...a, sessions }
 }
 
 const CHATS_HELP =

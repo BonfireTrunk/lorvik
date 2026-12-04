@@ -11,9 +11,9 @@ interface PagedListOptions {
 /**
  * A keyset-paged list. `fetchPage` gets the page size and the cursor (unset for
  * the first page); `load()` replaces the list, `load(true)` appends the next page,
- * and `reload()` rereads every page already shown.
+ * `reload()` rereads every page already shown, `remove()` takes one row away, and `clear()` empties it for another list.
  */
-export function usePagedList<T>(fetchPage: (limit: number, cursor?: string) => Promise<Page<T>>, options: PagedListOptions = {}) {
+export function usePagedList<T extends { id: string }>(fetchPage: (limit: number, cursor?: string) => Promise<Page<T>>, options: PagedListOptions = {}) {
   const items = ref<T[]>([]) as Ref<T[]>
   const next = ref('')
   const remaining = ref(0)
@@ -25,29 +25,52 @@ export function usePagedList<T>(fetchPage: (limit: number, cursor?: string) => P
   let latest = 0
 
   function load(more = false): Promise<void> {
-    return read(more ? items.value : [], more ? next.value : undefined)
+    return read(async () => {
+      const page = await fetchPage(PAGE, more ? next.value : undefined)
+      return { ...page, items: more ? [...items.value, ...page.items] : page.items }
+    })
   }
 
   function reload(): Promise<void> {
-    return read([], undefined, items.value.length)
+    const shown = new Set(items.value.map((t) => t.id))
+    // New rows push the shown ones down, so the list is read that much further.
+    const wanted = (rows: T[]): number => {
+      const end = rows.map((t) => shown.has(t.id)).lastIndexOf(true)
+      return shown.size + rows.slice(0, end < 0 ? rows.length : end).filter((t) => !shown.has(t.id)).length
+    }
+    return read(async (live) => {
+      let page = await fetchPage(PAGE)
+      let rows = page.items
+      while (live() && rows.length < wanted(rows) && page.next && page.remaining > 0) {
+        page = await fetchPage(Math.min(PAGE, wanted(rows) - rows.length), page.next)
+        rows = [...rows, ...page.items]
+      }
+      return { ...page, items: rows }
+    })
   }
 
-  // Reads the page at `cursor` after the rows in `before`, and further pages until `atLeast` rows are there.
-  async function read(before: T[], cursor?: string, atLeast = 0): Promise<void> {
+  // A read on its way may still hold the row, so it is dropped.
+  function remove(id: string): void {
+    latest++
+    loading.value = false
+    items.value = items.value.filter((t) => t.id !== id)
+  }
+
+  function clear(): void {
+    items.value = []
+    next.value = ''
+    remaining.value = 0
+  }
+
+  async function read(pages: (live: () => boolean) => Promise<Page<T>>): Promise<void> {
     const mine = ++latest
     loading.value = true
     try {
-      let rows = before
-      let page: Page<T>
-      do {
-        page = await fetchPage(PAGE, cursor)
-        if (mine !== latest) return
-        rows = [...rows, ...page.items]
-        cursor = page.next
-      } while (rows.length < atLeast && cursor && page.remaining > 0)
-      items.value = rows
-      next.value = page.next ?? ''
-      remaining.value = page.remaining
+      const got = await pages(() => mine === latest)
+      if (mine !== latest) return
+      items.value = got.items
+      next.value = got.next ?? ''
+      remaining.value = got.remaining
       error.value = null
     } catch (e) {
       if (mine === latest) error.value = e
@@ -59,5 +82,5 @@ export function usePagedList<T>(fetchPage: (limit: number, cursor?: string) => P
   if (options.autoLoad) onMounted(() => void load())
   if (options.source) watch(options.source, () => void load())
 
-  return { items, remaining, loading, error, hasMore, load, reload }
+  return { items, remaining, loading, error, hasMore, load, reload, remove, clear }
 }

@@ -66,6 +66,8 @@ const {
   hasMore: unfoldedHasMore,
   load: loadUnfolded,
   reload: reloadUnfolded,
+  remove: removeUnfolded,
+  clear: clearUnfolded,
 } = usePagedList((limit, cursor) => {
   const slug = scope.value === 'project' ? projects.current : ''
   return slug ? api.unfolded(slug, limit, cursor) : Promise.resolve({ items: [], remaining: 0 })
@@ -89,7 +91,7 @@ async function foldPicked(): Promise<void> {
       const full = await api.card(slug, n)
       await api.foldCard(slug, n, { version: full.version, ...f })
       if (!here()) continue
-      unfolded.value = unfolded.value.filter((c) => c.number !== n)
+      removeUnfolded(full.id)
       picked.value = picked.value.filter((p) => p !== n)
     }
   })
@@ -102,7 +104,7 @@ onMounted(() => void loadUnfolded())
 watch([scope, () => projects.current], () => {
   picked.value = []
   resetFold()
-  unfolded.value = []
+  clearUnfolded()
   void loadUnfolded()
 })
 useEventRefresh({
