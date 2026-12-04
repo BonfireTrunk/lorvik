@@ -271,11 +271,15 @@ export async function readMore(project: string, status: CardStatus): Promise<Sta
     if (!held) return readStatus(project, status)
     // A refresh finished the list while this read was out: its cursor is empty, and nothing is appended to a complete list.
     if (isComplete(held) || i === MORE_TRIES) return held
+    // An append is a read of its own: it takes an order, and publishing on the still current cursor records it, so an
+    // older refresh answered later does not cut the list back.
+    const order = ++readCount
     const page = await track(slot, api.cards(project, { status, limit: PAGE, cursor: held.next }))
     const list = { items: [...held.items, ...page.items], next: page.next ?? '', remaining: page.remaining, at: held.at }
     if (!alive(project, slot)) return list
     if (slot.data.lists.get(status) !== held) continue
     slot.data.lists = new Map(slot.data.lists).set(status, list)
+    slot.accepted.set(status, order)
     return list
   }
 }

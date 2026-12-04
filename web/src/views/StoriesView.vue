@@ -15,6 +15,7 @@ import FoldFields from '../components/card/FoldFields.vue'
 import { foldBody, useFoldForm } from '../composables/useFoldForm'
 import { usePagedList } from '../composables/usePagedList'
 import { api } from '../lib/api'
+import { auth } from '../lib/auth'
 import { isClosed } from '../lib/cards'
 import { useListScope } from '../composables/useListScope'
 import { projects } from '../lib/projects'
@@ -86,16 +87,20 @@ async function foldPicked(): Promise<void> {
   const f = foldBody(foldFields.value)
   if (!f) return
   const here = (): boolean => projects.current === slug && scope.value === 'project'
+  // The slug and numbers belong to this session: after a sign-out and another sign-in nothing more is read or written.
+  const session = auth.session
   const ok = await run(async () => {
     for (const n of chosen.value) {
+      if (auth.session !== session) return
       const full = await api.card(slug, n)
+      if (auth.session !== session) return
       await api.foldCard(slug, n, { version: full.version, ...f })
       if (!here()) continue
       removeUnfolded(full.id)
       picked.value = picked.value.filter((p) => p !== n)
     }
   })
-  if (!here()) return
+  if (!here() || auth.session !== session) return
   if (ok) resetFold()
   await reloadUnfolded()
 }

@@ -191,7 +191,7 @@ watch(
   (c) => c.key === `${props.slug}/${num.value}` && void load(),
 )
 // The flag of a bare reference is part of the address: a lookup belongs to the address it began under.
-watch(() => [props.slug, props.number, route.query[BARE_FLAG]], () => {
+watch([() => props.slug, () => props.number, () => route.query[BARE_FLAG] === '1'], () => {
   reads.drop()
   card.value = null
   storyTitle.value = ''

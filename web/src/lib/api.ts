@@ -155,16 +155,17 @@ export function authHeaders(token: string): Record<string, string> {
 
 /**
  * Reads the headers every response may carry: a rotated token replaces the
- * stored one at once (only while that still holds `sent`), and the unread count feeds the header badge. `sent` is the
+ * stored one at once (only while that still holds `sent`), and the unread count feeds the header badge (of the
+ * session numbered `session`, if it is still this tab's). `sent` is the
  * session token the request carried, or null when it carried an explicit one (a
  * sign-in), which belongs to no session yet: an answer to a session that has since
  * ended or changed must not touch the current one.
  */
-export function readResponseHeaders(res: Response, sent: string | null): void {
+export function readResponseHeaders(res: Response, sent: string | null, session: number): void {
   if (!sent) return
   const next = res.headers.get(HEADER_TOKEN)
   if (next) tokenRotated(sent, next)
-  if (sent === auth.token || next === auth.token) noteUnread(res.headers.get(HEADER_UNREAD))
+  if (session === auth.session) noteUnread(res.headers.get(HEADER_UNREAD))
 }
 
 /** The error of a request that was not sent because the session changed in another tab. */
@@ -177,6 +178,7 @@ async function request<T>(method: string, path: string, opts: Options = {}): Pro
   // never goes out as another account.
   if (opts.token === undefined && !syncSession()) throw sessionChanged()
   const token = opts.token ?? auth.token
+  const session = auth.session
   const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders(token), ...opts.headers }
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
 
@@ -190,14 +192,14 @@ async function request<T>(method: string, path: string, opts: Options = {}): Pro
   } catch {
     throw new ApiError(0, { title: 'Network error', status: 0, detail: 'Cannot reach the server.' })
   }
-  readResponseHeaders(res, opts.token !== undefined ? null : token)
+  readResponseHeaders(res, opts.token !== undefined ? null : token, session)
   const next = res.headers.get(HEADER_TOKEN)
   if (next) opts.rotated?.(next)
   if (res.status === 401 && opts.token === undefined && token !== '') tokenRefused(token)
   if (!res.ok) throw new ApiError(res.status, await toProblem(res))
   if (res.status === 204) return undefined as T
   const data = (await res.json()) as T
-  if (path !== '/actors' && auth.token) resolveActors(data)
+  if (path !== '/actors' && auth.token && session === auth.session) resolveActors(data)
   return data
 }
 

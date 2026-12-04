@@ -1,7 +1,7 @@
 import { watch } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import { api } from './lib/api'
-import { adoptProfile, auth, clearSession } from './lib/auth'
+import { adoptProfile, auth, clearSession, endSessionOf } from './lib/auth'
 import { defaultView, readChosenView, saveChosenView } from './lib/projectView'
 import { projects, loadProjects, setCurrentProject } from './lib/projects'
 
@@ -56,7 +56,11 @@ router.beforeEach(async (to) => {
   }
   if (!auth.token) return { name: 'login', query: { next: to.fullPath } }
   try {
-    if (!auth.me) adoptProfile(await api.me())
+    if (!auth.me) {
+      // The session the profile is read for: a profile that arrives after that session ended is dropped.
+      const session = auth.session
+      adoptProfile(await api.me(), session)
+    }
     await loadProjects()
   } catch {
     // a 401 cleared the token; other failures surface in the view
@@ -78,9 +82,10 @@ router.afterEach((to, _from, failure) => {
 // True while the page leaves for the sign-in page on purpose, so the watcher below does not send it there a second time with its own query.
 let leaving = false
 
-function leaveForSignIn(query: Record<string, string>): void {
+function leaveForSignIn(query: Record<string, string>, deleted?: string): void {
   leaving = true
-  clearSession()
+  if (deleted === undefined) clearSession()
+  else endSessionOf(deleted)
   void router.push({ name: 'login', query }).finally(() => {
     leaving = false
   })
@@ -92,8 +97,11 @@ export function switchOrg(): void {
 }
 
 /** Leaves after the account was deleted; the sign-in page says so. */
-export function leaveDeletedAccount(): void {
-  leaveForSignIn({ notice: 'deleted' })
+export function leaveDeletedAccount(who: string): void {
+  // Another account may have signed in, here or in another tab, while the deletion was on its way: only the deleted
+  // one's stored session goes, and this tab leaves only if it is still on that account.
+  if (auth.who === who) leaveForSignIn({ notice: 'deleted' }, who)
+  else endSessionOf(who)
 }
 
 // A 401 or sign-out clears the token; leave the current page for sign-in.

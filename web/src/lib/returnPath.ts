@@ -6,7 +6,9 @@ export function returnPath(raw: unknown): string {
   if (typeof raw !== 'string' || !raw.startsWith('/')) return '/'
   try {
     const url = new URL(raw, window.location.origin)
-    return url.origin === window.location.origin ? url.pathname + url.search + url.hash : '/'
+    const path = url.pathname + url.search + url.hash
+    // A path of `//` would be read as another host by the page that follows it.
+    return url.origin === window.location.origin && !path.startsWith('//') ? path : '/'
   } catch {
     return '/'
   }
