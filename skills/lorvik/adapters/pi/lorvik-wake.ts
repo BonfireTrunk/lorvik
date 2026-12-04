@@ -2,7 +2,7 @@
 
 import { spawn } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -15,11 +15,14 @@ function hasBinding(cwd: string): boolean {
   }
 }
 
-function findLorvik(cwd: string, path: string | undefined): string | undefined {
+// Only absolute PATH entries count: an empty or relative one would resolve
+// against the checkout and start a binary the repository carries.
+function findLorvik(path: string | undefined): string | undefined {
   if (path === undefined) return;
   const name = process.platform === "win32" ? "lorvik.exe" : "lorvik";
   for (const dir of path.split(delimiter)) {
-    const file = resolve(cwd, dir, name);
+    if (!isAbsolute(dir)) continue;
+    const file = join(dir, name);
     try {
       accessSync(file, constants.X_OK);
       if (statSync(file).isFile()) return file;
@@ -30,7 +33,6 @@ function findLorvik(cwd: string, path: string | undefined): string | undefined {
 export default function lorvikWake(pi: ExtensionAPI): void {
   const environment = { ...process.env };
   let sessionId: string | undefined;
-  let warnedAboutConfig = false;
   let stopListener: () => Promise<void> = async () => {};
 
   pi.on("session_start", async (_event, ctx) => {
@@ -40,23 +42,13 @@ export default function lorvikWake(pi: ExtensionAPI): void {
     sessionId = id;
 
     if (!hasBinding(ctx.cwd)) return;
-    const executable = findLorvik(ctx.cwd, environment.PATH);
+    const executable = findLorvik(environment.PATH);
     if (!executable) return;
-    if (!environment.LORVIK_CONFIG?.trim()) {
-      if (!warnedAboutConfig && ctx.hasUI) {
-        warnedAboutConfig = true;
-        ctx.ui.notify(
-          "Lorvik wake disabled: set LORVIK_CONFIG before starting Pi to select this agent's config.",
-          "warning",
-        );
-      }
-      return;
-    }
 
-    const child = spawn(executable, ["inbox", "--follow"], {
+    const child = spawn(executable, ["inbox", "--follow", "--exit-on-eof"], {
       cwd: ctx.cwd,
       env: { ...environment, PI_SESSION_ID: id },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
       detached: false,
       shell: false,
     });

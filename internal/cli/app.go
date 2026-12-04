@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -30,11 +31,13 @@ type app struct {
 	quiet       bool
 	sessionFlag string
 	cl          *client.Client
-	sessInfo    sessionInfo
-	sessDone    bool
-	nameInfo    chatName
-	nameDone    bool
-	names       map[string]string
+	// sign is what cl was made from (see signIn); nil before the client.
+	sign     *signIn
+	sessInfo sessionInfo
+	sessDone bool
+	nameInfo chatName
+	nameDone bool
+	names    map[string]string
 	// agent is the harness's own agent this chat acts as, once client() ran.
 	agent *agentIdentity
 	// noHolding is set by a command whose output must not carry the list of
@@ -115,25 +118,96 @@ func (a *app) settings() (Settings, error) {
 	return s, nil
 }
 
+// signed returns the sign-in of this process, taking it from one settings
+// read the first time it is asked (see signIn).
+func (a *app) signed() (*signIn, error) {
+	if a.sign != nil {
+		return a.sign, nil
+	}
+	s, err := a.settings()
+	if err != nil {
+		return nil, err
+	}
+	server, _ := originOf(s.APIURL)
+	who, ok := ownerOf(s)
+	a.sign = &signIn{settings: s, server: server, who: who, whoOK: ok}
+	return a.sign, nil
+}
+
+// resumeSignIn runs when a process asks for its client again, or renews an
+// agent, long after the snapshot: it ends with exit 5 when the config now holds
+// another sign-in, and otherwise takes up a rotated successor of the same
+// login, so a retry never continues as someone else.
+func (a *app) resumeSignIn() error {
+	sg := a.sign
+	if sg == nil || sg.settings.TokenFromEnv {
+		return nil
+	}
+	m, err := readTOMLFile(userConfigPath(a.getenv))
+	if err != nil {
+		return err
+	}
+	agent := sg.settings.Agent
+	if !sg.holds(m) || (agent != nil && m["token"] == "") {
+		return &cmdutil.ExitError{Code: cmdutil.ExitUnauthorized, Err: errors.New(
+			"your lorvik sign-in changed since this command started, so it can no longer continue as before; start it again")}
+	}
+	if agent != nil {
+		agent.LoginToken = m["token"]
+	} else {
+		sg.settings.Token = m["token"]
+	}
+	return nil
+}
+
+// cmdContext is the running command's context, for work that starts before a
+// command's own request.
+func (a *app) cmdContext() context.Context {
+	if a.ctx != nil {
+		return a.ctx
+	}
+	return context.Background()
+}
+
 // client returns the API client, building it once. It carries the stored
-// inbox cursor and the token rotation hook.
+// inbox cursor and the token rotation hook. The sign-in is the process's own
+// (signIn): a second attempt after a failure starts from it, not from what the
+// config says by then.
 func (a *app) client() (*client.Client, error) {
 	if a.cl != nil {
 		return a.cl, nil
 	}
+	sg, err := a.signed()
+	if err != nil {
+		return nil, err
+	}
+	retry := sg.tried
+	sg.tried = true
+	if retry {
+		if err := a.resumeSignIn(); err != nil {
+			return nil, err
+		}
+	}
+	s := sg.settings
 	var c *client.Client
-	var err error
 	if a.f.Client != nil {
 		c, err = a.f.Client()
 	} else {
-		var s Settings
-		var tok string
-		if s, err = a.settings(); err == nil && s.Agent != nil {
-			s, err = a.agentToken(s, "")
+		if s.Agent != nil {
+			// The destination is checked against the login's server before the
+			// agent is registered or renewed, so a mismatch fails with the usual
+			// message and nothing is sent or queued.
+			probe := s
+			probe.Token = "x"
+			_, err = probe.credential()
+			if err == nil {
+				s, err = a.agentToken(a.cmdContext(), s, "")
+			}
 		}
 		if err == nil {
 			a.agent = s.Agent
 			a.warnBorrowedConfig()
+			var tok string
 			if tok, err = s.credential(); err == nil {
 				c, err = client.New(s.APIURL, tok)
 			}
@@ -142,6 +216,9 @@ func (a *app) client() (*client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	sg.settings.Agent = s.Agent
+	sg.who, sg.whoOK = ownerOf(s)
+	sg.server, _ = originOf(c.BaseURL())
 	c.Session = a.session()
 	c.Holding = true
 	// The name goes only where the token goes: a .lorvik.toml in a cloned
@@ -150,7 +227,9 @@ func (a *app) client() (*client.Client, error) {
 		c.SessionName = a.chatName().Name
 	}
 	c.Cursor = a.storedCursor(c.Token(), c.Session)
-	c.OnToken = a.tokenRotated(c.Token())
+	if c.Token() != "" {
+		c.OnToken = a.tokenRotated(c, s)
+	}
 	if a.agent != nil {
 		c.Renew = a.renewRefused
 	}
@@ -158,20 +237,16 @@ func (a *app) client() (*client.Client, error) {
 	return c, nil
 }
 
-// anonClient returns a client without a token, for login. A factory client is
-// reused as is.
-func (a *app) anonClient() (*client.Client, error) {
+// anonClient returns a client without a token for server, for login. A factory
+// client is reused as is.
+func (a *app) anonClient(server string) (*client.Client, error) {
 	if a.f.Client != nil {
 		return a.client()
 	}
-	s, err := a.settings()
-	if err != nil {
+	if err := refuseClearText(server); err != nil {
 		return nil, err
 	}
-	if err := refuseClearText(s.APIURL); err != nil {
-		return nil, err
-	}
-	c, err := client.New(s.APIURL, "")
+	c, err := client.New(server, "")
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +256,7 @@ func (a *app) anonClient() (*client.Client, error) {
 
 // slug returns the project, from --project, LORVIK_PROJECT or .lorvik.toml.
 func (a *app) slug() (string, error) {
-	s, err := a.settings()
+	s, err := a.projectSettings()
 	if err != nil {
 		return "", err
 	}
@@ -193,15 +268,27 @@ func (a *app) slug() (string, error) {
 
 // optSlug is slug without the error: empty when no project is bound.
 func (a *app) optSlug() string {
-	s, err := a.settings()
+	s, err := a.projectSettings()
 	if err != nil {
 		return ""
 	}
 	return s.Project
 }
 
+// projectSettings is the process's snapshot once it has one, so the project
+// resolved with the credential stays the project, else the settings now.
+func (a *app) projectSettings() (Settings, error) {
+	if a.sign != nil {
+		return a.sign.settings, nil
+	}
+	return a.settings()
+}
+
 // api resolves the client and project together, the start of most commands.
 func (a *app) api() (*client.Client, string, error) {
+	if _, err := a.signed(); err != nil {
+		return nil, "", err
+	}
 	slug, err := a.slug()
 	if err != nil {
 		return nil, "", err
@@ -228,6 +315,25 @@ func (a *app) emit(v any, human func(p *cmdutil.Printer)) error {
 		return cmdutil.WriteJSON(a.out(), v)
 	}
 	human(a.printer())
+	return nil
+}
+
+// deliver runs a command's output step into a buffer and writes it to stdout
+// in one go, so the caller learns whether it all arrived before it records
+// that it was read.
+func (a *app) deliver(emit func() error) error {
+	streams := a.f.IOStreams
+	real := streams.Out
+	var buf bytes.Buffer
+	streams.Out = &buf
+	err := emit()
+	streams.Out = real
+	if err != nil {
+		return err
+	}
+	if _, err := buf.WriteTo(real); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
 	return nil
 }
 

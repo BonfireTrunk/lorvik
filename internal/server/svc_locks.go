@@ -50,7 +50,8 @@ func lockExpiredEvent(l domain.Lock) map[string]any {
 // AcquireLock takes the named lock for the caller. Any caller with the member
 // role in the org or in some project may take one. A lapsed lock is taken over
 // in place; the caller's own live lock in the same session is renewed with the
-// new purpose and writes no event; anyone else's live lock is a 409.
+// new purpose and writes no event, unless the call is exclusive; anyone else's
+// live lock is a 409.
 func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.AcquireLock) (apitypes.Lock, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -111,7 +112,7 @@ func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.Acqu
 			if err := tx.UpdateLockHolder(ctx, next); err != nil {
 				return fmt.Errorf("take over lock %q: %w", name, err)
 			}
-		case cur.HeldBy(p.Actor, p.Session):
+		case cur.HeldBy(p.Actor, p.Session) && !in.Exclusive:
 			next.ID, next.AcquiredAt = cur.ID, cur.AcquiredAt
 			if err := tx.UpdateLockHolder(ctx, next); err != nil {
 				return fmt.Errorf("renew lock %q: %w", name, err)

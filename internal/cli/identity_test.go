@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -31,6 +32,33 @@ type agentServer struct {
 	mint http.HandlerFunc
 	// extra routes must carry the agent's latest token.
 	extra map[string]http.HandlerFunc
+	// login, when set, is the login the registration and renewal must carry
+	// instead of humanToken.
+	login string
+	// rotateLogin, when set, is sent as the successor of your login with every
+	// registration and renewal answer.
+	rotateLogin string
+	// registerDown, when set, counts down the registrations answered 503.
+	registerDown *atomic.Int32
+	// registerStatus is the status those registrations answer; 503 when zero.
+	registerStatus int
+	// registerHook, when set, answers registrations instead.
+	registerHook http.HandlerFunc
+}
+
+func (s *agentServer) wantLogin() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.login != "" {
+		return s.login
+	}
+	return humanToken
+}
+
+func (s *agentServer) signInAs(login string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.login = login
 }
 
 func (s *agentServer) minted(prefix string, h *harness) (string, time.Time) {
@@ -44,8 +72,11 @@ func (s *agentServer) minted(prefix string, h *harness) (string, time.Time) {
 func (s *agentServer) start(h *harness) string {
 	login := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if got := r.Header.Get("Authorization"); got != "Bearer "+humanToken {
+			if got := r.Header.Get("Authorization"); got != "Bearer "+s.wantLogin() {
 				s.t.Errorf("%s %s sent %q, want your login", r.Method, r.URL.Path, got)
+			}
+			if s.rotateLogin != "" {
+				w.Header().Set(apitypes.HeaderToken, s.rotateLogin)
 			}
 			next(w, r)
 		}
@@ -62,7 +93,16 @@ func (s *agentServer) start(h *harness) string {
 		}
 	}
 	routes := map[string]http.HandlerFunc{
-		"POST /api/v1/agents": login(func(w http.ResponseWriter, _ *http.Request) {
+		"POST /api/v1/agents": login(func(w http.ResponseWriter, r *http.Request) {
+			if s.registerHook != nil {
+				s.registerHook(w, r)
+				return
+			}
+			if s.registerDown != nil && s.registerDown.Add(-1) >= 0 {
+				status := cmp.Or(s.registerStatus, 503)
+				problem(status, apitypes.Problem{Title: "down"})(w, r)
+				return
+			}
 			secret, exp := s.minted("lvk_a_reg", h)
 			reply(201, apitypes.AgentCreated{Agent: apitypes.Agent{ID: "77", Name: "claude-code@box"}, Token: secret, TokenExpiresAt: exp})(w, nil)
 		}),
@@ -208,6 +248,39 @@ func TestFollowRenewsTheAgentTokenItOutlives(t *testing.T) {
 	}
 	if !strings.Contains(h.out.String(), "commented on #42") {
 		t.Errorf("stdout = %q, want the wake event read with the renewed token", h.out.String())
+	}
+}
+
+// A listener whose agent token the server refuses on opening the stream, as
+// when this machine's clock runs behind the server's, renews it and goes on.
+func TestFollowRenewsAnAgentTokenTheStreamRefuses(t *testing.T) {
+	t.Parallel()
+	var opens atomic.Int32
+	var reads atomic.Int32
+	s := &agentServer{t: t, extra: map[string]http.HandlerFunc{
+		"GET /api/v1/events": reply(200, apitypes.EventList{Items: []apitypes.Event{plainEvent("5", 5)}}),
+		"GET /api/v1/inbox": func(w http.ResponseWriter, r *http.Request) {
+			in := apitypes.Inbox{Cursor: "6", Events: []apitypes.Event{plainEvent("6", 6)}}
+			if reads.Add(1) > 1 {
+				in = apitypes.Inbox{Cursor: "8", Events: []apitypes.Event{wakeEvent("8", 42)}}
+			}
+			reply(200, in)(w, r)
+		},
+		"GET /api/v1/events/stream": func(w http.ResponseWriter, r *http.Request) {
+			if opens.Add(1) == 1 {
+				problem(401, apitypes.Problem{Title: "Unauthorized"})(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+		},
+		"GET /api/v1/actors": reply(200, fixtureActors()),
+	}}
+	h := newAgentHarness(t, s)
+	if err := h.run(t, "inbox", "--follow", "--once"); err != nil {
+		t.Fatalf("follow: %v\n%s", err, h.errOut.String())
+	}
+	if opens.Load() != 2 || !strings.Contains(h.out.String(), "commented on #42") {
+		t.Errorf("stream opened %d times, stdout %q, want a renewal after the refusal and then the wake event", opens.Load(), h.out.String())
 	}
 }
 

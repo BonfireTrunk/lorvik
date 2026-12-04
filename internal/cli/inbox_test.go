@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
+	"github.com/BonfireTrunk/lorvik/internal/cli/cmdutil"
 )
 
 func inboxRoutes(rec *recorder, in apitypes.Inbox) map[string]http.HandlerFunc {
@@ -394,3 +396,47 @@ func TestPrintInboxGroupsEventsOnYourCardsFirst(t *testing.T) {
 func eventPos(id int64) string { return eventPosAt(id, id) }
 
 func eventPosAt(xid, id int64) string { return fmt.Sprintf("%020d-%019d", xid, id) }
+
+// failingWriter is a stdout whose consumer went away.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+// The events a command could not write are not acknowledged: the next run
+// lists them again.
+func TestInboxDoesNotAdvanceTheCursorWhenTheOutputFails(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"inbox"}, {"--json", "inbox"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, serve(t, inboxRoutes(&recorder{}, fixtureInbox())))
+			h.streams.Out = failingWriter{}
+			err := h.run(t, args...)
+			if err == nil || !strings.Contains(err.Error(), "broken pipe") {
+				t.Errorf("err = %v, want the write failure", err)
+			}
+			if strings.Contains(h.config(t), "cursor_") {
+				t.Errorf("config = %q, want no cursor stored for events nobody received", h.config(t))
+			}
+		})
+	}
+}
+
+// --from now moves the cursor, which --project and --peek promise never to do.
+func TestInboxFromNowRefusesProjectAndPeek(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"-p", "demo", "inbox", "--from", "now"}, {"inbox", "--peek", "--from", "now"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Parallel()
+			rec := &recorder{}
+			h := newHarness(t, serve(t, inboxRoutes(rec, fixtureInbox())))
+			err := h.run(t, args...)
+			if cmdutil.ExitCode(err) != 2 {
+				t.Errorf("err = %v (exit %d), want a usage error", err, cmdutil.ExitCode(err))
+			}
+			if strings.Contains(h.config(t), "cursor_") {
+				t.Errorf("config = %q, want the cursor untouched", h.config(t))
+			}
+		})
+	}
+}

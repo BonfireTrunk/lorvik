@@ -133,6 +133,23 @@ func TestAcquireAgainFromTheSameSessionRenewsWithTheNewPurpose(t *testing.T) {
 	other.problem(t, http.StatusConflict)
 }
 
+// A wrapper that holds a lock around a command asks for exclusive: a second
+// one from the same chat is refused like anyone else's, and the first still
+// holds the lock afterwards.
+func TestExclusiveAcquireIsRefusedToTheHoldingSessionToo(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	first := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "one", Exclusive: true}).created(t)
+
+	e.advance(30 * time.Second)
+	e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "two", Exclusive: true}).problem(t, http.StatusConflict)
+
+	renewed := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "manual renewal"}).created(t)
+	if renewed.ID != first.ID || renewed.Purpose != "manual renewal" {
+		t.Errorf("manual acquire = %+v, want the same lock renewed", renewed)
+	}
+}
+
 func TestExpiredLockIsTakenOverWithExpiredThenAcquiredEvents(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

@@ -55,7 +55,7 @@ func (a *app) chatName() chatName {
 
 func (a *app) resolveChatName() chatName {
 	user, err := readTOMLFile(userConfigPath(a.getenv))
-	if err != nil || !sessionNamesOn(user[configSessionNames]) {
+	if v, present := user[configSessionNames]; err != nil || (present && !sessionNamesOn(v)) {
 		return chatName{Off: true}
 	}
 	if v := cleanSentName(a.getenv(envSessionName)); v != "" {
@@ -76,11 +76,13 @@ func (a *app) resolveChatName() chatName {
 	return chatName{}
 }
 
-// sessionNamesOn reports whether the switch's value leaves names on: unset,
-// "on" or "true". A config that cannot be read counts as off.
+// sessionNamesOn reports whether a present switch's value leaves names on:
+// "on" or "true". An absent switch leaves them on, and the caller checks for
+// it: a present empty value is not one. A config that cannot be read counts
+// as off.
 func sessionNamesOn(v string) bool {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "", "on", "true":
+	case "on", "true":
 		return true
 	}
 	return false

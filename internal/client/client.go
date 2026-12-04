@@ -99,11 +99,17 @@ func NewTransport() http.RoundTripper {
 }
 
 // stayOnOrigin follows a redirect only within the origin the request started
-// on. Go's own rule keeps the Authorization header across a change of port or
-// scheme and to any subdomain, which would hand the token to another server.
+// on, and only with the method the request had. Go's own rule keeps the
+// Authorization header across a change of port or scheme and to any subdomain,
+// which would hand the token to another server, and turns a POST into a GET on
+// a 301, 302 or 303: the write is never made and the GET's answer would read
+// as its result.
 func stayOnOrigin(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return redirectError("stopped after 10 redirects")
+	}
+	if req.Method != via[0].Method {
+		return redirectError(fmt.Sprintf("refused a redirect that turns %s into %s", via[0].Method, req.Method))
 	}
 	if !SameOrigin(req.URL, via[0].URL) {
 		return redirectError(fmt.Sprintf("refused a redirect to %s://%s: not the server the request was for", req.URL.Scheme, req.URL.Host))
@@ -290,18 +296,30 @@ func (c *Client) do(ctx context.Context, method, path string, in, out any) error
 
 func (c *Client) doHeader(ctx context.Context, method, path string, in, out any) (http.Header, error) {
 	h, err := c.doOnce(ctx, method, path, in, out)
-	if ae, ok := errors.AsType[*APIError](err); ok && ae.Status == http.StatusUnauthorized && c.Renew != nil {
-		refused := c.Token()
-		secret, rerr := c.Renew(ctx, refused)
-		if rerr != nil {
-			return h, rerr
-		}
-		if secret != "" && secret != refused {
-			c.SetToken(secret)
-			return c.doOnce(ctx, method, path, in, out)
-		}
+	if retry, rerr := c.renewAfter(ctx, err); rerr != nil {
+		return h, rerr
+	} else if retry {
+		return c.doOnce(ctx, method, path, in, out)
 	}
 	return h, err
+}
+
+// renewAfter handles the server refusing the token (401) when Renew is set:
+// retry is true when Renew gave a different secret, which is now the
+// client's, and err is Renew's own failure. It is the one place that rule
+// lives, for requests and for opening the event stream.
+func (c *Client) renewAfter(ctx context.Context, err error) (retry bool, _ error) {
+	ae, ok := errors.AsType[*APIError](err)
+	if !ok || ae.Status != http.StatusUnauthorized || c.Renew == nil {
+		return false, nil
+	}
+	refused := c.Token()
+	secret, rerr := c.Renew(ctx, refused)
+	if rerr != nil || secret == "" || secret == refused {
+		return false, rerr
+	}
+	c.SetToken(secret)
+	return true, nil
 }
 
 func (c *Client) doOnce(ctx context.Context, method, path string, in, out any) (http.Header, error) {

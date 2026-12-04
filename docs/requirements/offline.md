@@ -18,7 +18,7 @@ Only these three commands queue (owner, #377). A claim or a question cannot be p
 | `ask`, `start`, `claim`, `release`, `answer`, `edit`, `ready`, `drop` and every other command | no | The server decides, and the answer is needed now. They fail with the error they always gave. |
 | `comment <n>` without `-m`, and every read | no | A read has nothing to send. |
 
-"Unreachable" means a transport failure (`client.ConnError`, for example connection refused, a DNS failure, a TLS failure, or a reply that ends before its body is complete) or an HTTP 502, 503 or 504, and the command was not interrupted: Ctrl-C fails the command as before. Any other answer is reported as before and nothing is queued. A redirect the client does not follow (to another server, or the eleventh in a row) is an answer too: a portal or a proxy stands in front of a server that is not down, so the command fails with `refused a redirect to ...`. When the entry cannot be stored, the command fails with the original error.
+"Unreachable" means a transport failure (`client.ConnError`, for example connection refused, a DNS failure, a TLS failure, or a reply that ends before its body is complete) or an HTTP 502, 503 or 504, and the command was not interrupted: Ctrl-C fails the command as before. Any other answer is reported as before and nothing is queued. A redirect the client does not follow (to another server, the eleventh in a row, or one that would change the request's method, such as a 302 that turns a `POST` into a `GET`) is an answer too: a portal or a proxy stands in front of a server that is not down, so the command fails with `refused a redirect to ...` (or `refused a redirect that turns POST into GET`). An `add` is settled, in the queue as online, only when the answer holds a card with an id and a number; anything else leaves the entry queued and stops the send. When the entry cannot be stored, the command fails with the original error.
 
 A queued command:
 
@@ -43,6 +43,7 @@ One entry is one JSON line:
 | `at` | When it was queued. |
 | `server`, `project` | The origin and the project slug it was queued for. |
 | `owner` | Whose entry it is: `agent:<id>` for a harness agent; `env:<fingerprint>` when the token comes from `LORVIK_TOKEN`, which names nobody (the fingerprint is the first 8 hex digits of the token's SHA-256: it tells tokens apart and the token cannot be worked out from it); otherwise `config:<absolute path of the config file>`. |
+| `login` | For a `config:` owner, the sign-in saved in that file when the entry was queued (the config key `login_id`, 2.2a). Absent for the other owners. |
 | `session` | The chat's session label when it was queued; the entry is sent under this label. |
 | `command` | `comment`, `add` or `done`. |
 | `card`, `text` | A comment's card number and text. |
@@ -51,6 +52,12 @@ One entry is one JSON line:
 | `refused` | Set when the server refused the entry: `at`, `status`, `message`. |
 
 An entry keeps the command's own inputs, not a built request, so sending it runs the code the command runs online. An `assignee` such as `me` is resolved when the entry is sent, not when it is queued.
+
+### 2.2a Whose sign-in an entry is
+
+A person's entries belong to the config file and to the sign-in saved in it, which is the config key `login_id`. A sign-in that mints a token (`lorvik login` in both forms, and `init`'s inline one) asks `GET /me` once with the new token and saves `<org id>/<user id>`; if that request fails the sign-in still succeeds and the value is `fp:` and the token's fingerprint (the first 8 hex digits of its SHA-256). `login --token` contacts no server and always saves the fingerprint form. A rotation keeps the value. So the same person signing in to the same org again, as everyone does when a token ends, keeps their queue and their harness agent, and another person or org does not; with `login --token`, only the same secret does. An entry records the `login_id` in force for the credential its request used, taken once with that credential (not read again when the entry is stored or sent), and is sent only while the file holds the same one. After signing in as another person or org, the old entries stay queued: a command or `sync` says on stderr how many (`N queued writes were made under another sign-in ... they stay queued until that sign-in is back`), `sync --list` marks them `(other)`, and they go out again after a real sign-in of the same person and org. Entries queued under an `fp:` marker (the sign-in's `/me` request failed, or the token was stored by hand) go out again only when the same fingerprint is back, that is the same secret; a later sign-in whose `/me` succeeds has an org and user marker and does not match them, so those entries are sent by restoring the original token or dropped with `sync --drop`. `sync --drop <id>` removes one.
+
+An entry without a `login`, and a config file without a `login_id`, match each other.
 
 ### 2.3 What an agent may do while the server is down
 
@@ -111,7 +118,7 @@ A line in the file that is not an entry is kept as it is, skipped when sending, 
 
 ### 2.5 Known defects
 
-- A person's entries are owned by the config file path. After signing in as another account into the same file, the old entries go out as the new account. Agents are keyed by agent id and are not affected.
+- The `login_id` form `fp:` is a local marker, not a check with the server: signing in with a new secret through `login --token` counts as another sign-in, so entries queued under the old secret wait for it or are dropped.
 - Entries queued under one `LORVIK_TOKEN` are another owner's once the variable holds a new token, also a new token of the same account: `sync --list` shows them as `(other)` and no command sends them. `sync --drop <id>` removes one; the write is then run again by hand.
 - A refusal that would pass later (an agent whose access is given back, a card another chat holds and then releases) still marks the entry refused for good. The entry stays listed; the command is run again by hand.
 - A DNS typo or a TLS failure in the API URL is a transport failure, so the write queues too. The stderr line names the server, which is how the typo is seen.

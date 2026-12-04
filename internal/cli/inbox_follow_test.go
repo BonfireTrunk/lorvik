@@ -407,6 +407,44 @@ func TestFollowBacksOffWithDoublingPausesUpToTheCap(t *testing.T) {
 	}
 }
 
+// A listener that starts while the server is briefly down finds its start
+// once the server is back, instead of exiting for good.
+func TestFollowRetriesFindingTheStartThroughAnOutage(t *testing.T) {
+	t.Parallel()
+	var heads int
+	var mu sync.Mutex
+	routes := map[string]http.HandlerFunc{
+		"GET /api/v1/events": func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			heads++
+			n := heads
+			mu.Unlock()
+			if n <= 2 {
+				problem(503, apitypes.Problem{Title: "unavailable"})(w, r)
+				return
+			}
+			reply(200, apitypes.EventList{Items: []apitypes.Event{plainEvent("41", 1)}})(w, r)
+		},
+		"GET /api/v1/inbox": reply(200, apitypes.Inbox{Cursor: "42", Events: []apitypes.Event{wakeEvent("42", 42)}}),
+	}
+	f, printed, errOut := newFollower(t, routes, "")
+	if err := f.run(t.Context()); err != nil {
+		t.Fatalf("run: %v, want the start found once the server is back", err)
+	}
+	if len(*printed) != 1 || strings.Count(errOut.String(), "retrying in") != 2 {
+		t.Errorf("printed %d events, stderr %q, want the event after two announced retries", len(*printed), errOut.String())
+	}
+}
+
+func TestFollowDoesNotRetryARejectedStart(t *testing.T) {
+	t.Parallel()
+	routes := map[string]http.HandlerFunc{"GET /api/v1/events": problem(401, apitypes.Problem{Title: "unauthorized"})}
+	f, _, _ := newFollower(t, routes, "")
+	if err := f.run(t.Context()); !isUnauthorized(err) {
+		t.Errorf("err = %v, want the 401 returned without a retry", err)
+	}
+}
+
 func TestFollowDoesNotRetryARejectedRequest(t *testing.T) {
 	t.Parallel()
 	fx := &followFixture{}

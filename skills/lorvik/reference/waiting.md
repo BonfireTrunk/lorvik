@@ -16,7 +16,7 @@ An idle chat does not see a human's answer, a comment or an unblocked card until
 
 ## Pi
 
-The `skills/lorvik/adapters/pi/lorvik-wake.ts` extension runs the listener inside Pi and sends each batch of lines to the chat as a follow-up message, so nothing is armed by hand. The human installs it once in `~/.pi/agent/extensions/` and starts Pi with `LORVIK_CONFIG` exported. When a board event message arrives, run `lorvik inbox` and act on it. Tested end to end: an event on this chat's card starts one turn, others start none.
+The `skills/lorvik/adapters/pi/lorvik-wake.ts` extension runs the listener inside Pi and sends each batch of lines to the chat as a follow-up message, so nothing is armed by hand. The human installs it once in `~/.pi/agent/extensions/` and starts Pi with `LORVIK_CONFIG` unset. When a board event message arrives, run `lorvik inbox` and act on it. Tested end to end: an event on this chat's card starts one turn, others start none.
 
 ## Other harnesses
 

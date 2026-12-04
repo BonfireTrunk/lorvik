@@ -84,7 +84,7 @@ Examples:
 				}
 				// Reopen only a stream that ended with the agent's token.
 				old := c.Token()
-				if err = a.renewAgent(c); err != nil || c.Token() == old {
+				if err = a.renewAgent(ctx, c); err != nil || c.Token() == old {
 					break
 				}
 			}
