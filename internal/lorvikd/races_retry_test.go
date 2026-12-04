@@ -127,7 +127,6 @@ func TestAnUnchangedNotePageDoesNotAcknowledgeAVersionThatNeverHeldIt(t *testing
 
 func TestBulkMarkingRepliesSeenKeepsACommentThatIsStillUncommitted(t *testing.T) {
 	h := newHarness(t)
-	// Two cards whose comments come in the opposite order to their ids.
 	x := h.create(h.alice, apitypes.CreateCard{Title: "x", Status: "ready"})
 	y := h.create(h.alice, apitypes.CreateCard{Title: "y", Status: "ready"})
 	for _, n := range []int64{x.Number, y.Number} {
@@ -139,17 +138,17 @@ func TestBulkMarkingRepliesSeenKeepsACommentThatIsStillUncommitted(t *testing.T)
 		_, err := h.svc.CreateComment(h.as(h.alice), "main", n, body, "")
 		return err
 	}
-	for _, c := range []struct {
-		n    int64
-		body string
-	}{{x.Number, "x first"}, {y.Number, "y first"}} {
-		if err := comment(c.n, c.body); err != nil {
-			t.Fatal(err)
-		}
+	if err := comment(x.Number, "x first"); err != nil {
+		t.Fatal(err)
 	}
 	g := h.hooks.arm("AddComment.after")
 	late := h.async(func() error { return comment(x.Number, "x second") })
 	h.reach(g)
+	// Newer than the comment still uncommitted on x: marking x by the newest
+	// comment of the whole list would hide it.
+	if err := comment(y.Number, "y first"); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.svc.MarkRepliesSeen(h.as(h.bob), "main"); err != nil {
 		t.Fatal(err)
 	}

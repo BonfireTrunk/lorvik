@@ -90,6 +90,10 @@ func (s *Service) UpdateMe(ctx context.Context, in apitypes.UpdateUser) (apitype
 		if err != nil {
 			return fmt.Errorf("load user: %w", err)
 		}
+		if !u.Status.Alive() {
+			// The account was deleted while this request waited for it.
+			return fmt.Errorf("load user: %w", domain.ErrNotFound)
+		}
 		if in.Name != nil {
 			u.Name = strings.TrimSpace(*in.Name)
 		}

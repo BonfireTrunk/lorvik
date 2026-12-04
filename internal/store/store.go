@@ -48,7 +48,6 @@ func OpenWith(ctx context.Context, databaseURL string, adjust func(*pgxpool.Conf
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
-
 	cfg.MaxConnLifetime = time.Hour
 	cfg.MaxConnLifetimeJitter = 5 * time.Minute
 	cfg.MaxConnIdleTime = 15 * time.Minute

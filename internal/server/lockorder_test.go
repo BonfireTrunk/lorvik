@@ -1,7 +1,6 @@
 package server
 
 import (
-	"errors"
 	"net/http"
 	"slices"
 	"testing"
@@ -66,11 +65,22 @@ func TestAnAnswerLocksTheQuestionBeforeTheCardsItBlocksInOrder(t *testing.T) {
 
 func TestAConflictAfterTheLastMoveNamesTheCardsVersion(t *testing.T) {
 	t.Parallel()
-	err := rowsMoved(domain.Card{Number: 7, Version: 12})
-	if !errors.Is(err, domain.ErrRowsMoved) || !errors.Is(err, domain.ErrVersionConflict) {
-		t.Fatalf("err = %v, want it to ask for a retry and to be a version conflict after the last one", err)
+	e := newEnv(t)
+	from, to := e.story("from"), e.story("to")
+	child := e.child(from.Number, "c")
+	childID, toID := e.idOf(child.Number), e.idOf(to.Number)
+	// The fake store runs a transaction once, so this is the last attempt: the
+	// card moves between the first read and its lock.
+	e.fs.mu.Lock()
+	e.fs.beforeLock = func(id domain.ID) {
+		if id == childID {
+			e.fs.cards[id].ParentID, e.fs.cards[id].Version = &toID, child.Version+5
+		}
 	}
-	if p := toProblem(err); p.Status != http.StatusConflict || p.CurrentVersion != 12 {
-		t.Errorf("problem = %d with current version %d, want 409 and 12", p.Status, p.CurrentVersion)
+	e.fs.mu.Unlock()
+
+	p := call[problemError](e, agentSecret, http.MethodPost, cardPathOf(child.Number, "/claim"), apitypes.ClaimCard{}, http.StatusConflict)
+	if p.CurrentVersion != child.Version+5 {
+		t.Errorf("conflict names version %d, want the locked card's %d", p.CurrentVersion, child.Version+5)
 	}
 }

@@ -67,11 +67,7 @@ func withHint(err error, hint string) error {
 }
 
 func versionConflict(current int64, msg string) error {
-	return &annotatedError{
-		err:     fmt.Errorf("%w: %s", domain.ErrVersionConflict, msg),
-		hint:    fmt.Sprintf("re-read the item and retry with version %d", current),
-		version: current,
-	}
+	return versionConflictOf(fmt.Errorf("%w: %s", domain.ErrVersionConflict, msg), current)
 }
 
 // versionConflictOf annotates err, which already is a version conflict, with
