@@ -141,19 +141,33 @@ function openStream(
     if (!signal.aborted && auth.token) timer = setTimeout(() => void poll(signal), POLL_MS)
   }
 
+  // With no position yet, where the head is is read before the first connection attempt: the stream then replays from
+  // it, and a poll that takes over because the stream fails starts there too, so a change made meanwhile is delivered.
+  const baseline = async (signal: AbortSignal): Promise<void> => {
+    try {
+      const head = await api.events({ project: project || undefined, before: NEWEST_EVENT, limit: 1 })
+      if (!signal.aborted && !last && head.items[0]) last = head.items[0].position
+    } catch {
+      // the stream or the poll will say what is wrong
+    }
+  }
+
   const run = async (signal: AbortSignal): Promise<void> => {
     onState('connecting')
+    if (!last) await baseline(signal)
+    if (signal.aborted) return
     const q = new URLSearchParams()
     if (project) q.set('project', project)
     if (last) q.set('after', last)
     // Checked and read in one synchronous step with the fetch below, as every request is.
     if (!syncSession()) throw sessionChanged()
     const sent = auth.token
+    const session = auth.session
     const res = await fetch(apiUrl(`/api/v1/events/stream?${q.toString()}`), {
       headers: { Accept: 'text/event-stream', ...authHeaders(sent) },
       signal,
     })
-    readResponseHeaders(res, sent)
+    readResponseHeaders(res, sent, session)
     if (res.status === 401) {
       tokenRefused(sent)
       return
@@ -167,18 +181,6 @@ function openStream(
     if (!res.ok || !res.body) throw new Error(`stream status ${res.status}`)
     onState('live')
     failures = 0
-    if (!last) {
-      // Opened at the head with no position: read where the head is, so a
-      // reconnect or a page restored from the back/forward cache resumes from
-      // there instead of skipping what came in between. An event the stream
-      // delivers first sets the position and wins.
-      void api.events({ project: project || undefined, before: NEWEST_EVENT, limit: 1 }).then(
-        (head) => {
-          if (!last && head.items[0]) last = head.items[0].position
-        },
-        () => {},
-      )
-    }
     const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
     let buf = ''
     for (;;) {

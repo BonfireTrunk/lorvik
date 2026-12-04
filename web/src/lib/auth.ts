@@ -7,31 +7,35 @@ import { readStored, removeStored, storedKeys, writeStored } from './storage'
 import type { Me } from './types'
 import { resetWorking } from './working'
 
-export const TOKEN_KEY = 'lorvik.token'
+export const SESSION_KEY = 'lorvik.session'
+// The key of the first dashboards, which held the token alone. It is not read: it is removed, so no secret stays behind.
+removeStored('lorvik.token')
 
 /**
  * The one stored session value: the token and whose it is, "<org id>/<actor id>", written together. A tab compares it
- * with its own to learn whether another tab signed in as someone else, without asking the server. An older value was
- * the token alone: it reads as a token of unknown owner until the next profile read writes the new form.
+ * with its own to learn whether another tab signed in as someone else, without asking the server. A value that does
+ * not parse counts as no value.
  */
 interface StoredSession {
   token: string
   who: string
 }
 
-function parseSession(raw: string): StoredSession | null {
+/** The stored session; null when there is none; undefined when storage cannot be read, which is not the same as none. */
+function readSession(): StoredSession | null | undefined {
+  let raw: string | null
+  try {
+    raw = window.localStorage.getItem(SESSION_KEY)
+  } catch {
+    return undefined
+  }
   if (!raw) return null
-  if (!raw.startsWith('{')) return { token: raw, who: '' }
   try {
     const v = JSON.parse(raw) as Partial<StoredSession>
-    return typeof v.token === 'string' && v.token ? { token: v.token, who: typeof v.who === 'string' ? v.who : '' } : null
+    return typeof v.token === 'string' && v.token && typeof v.who === 'string' && v.who ? { token: v.token, who: v.who } : null
   } catch {
     return null
   }
-}
-
-function readSession(): StoredSession | null {
-  return parseSession(readStored(TOKEN_KEY))
 }
 
 // Storage that cannot be used (reads throw, or a write does not read back) leaves an in-memory session: the tab then
@@ -53,12 +57,22 @@ let persistent = storageWorks()
 function writeSession(token: string, who: string): void {
   if (!persistent) return
   const raw = JSON.stringify({ token, who })
-  writeStored(TOKEN_KEY, raw)
-  if (readStored(TOKEN_KEY) !== raw) persistent = false
+  writeStored(SESSION_KEY, raw)
+  if (readSession()?.token !== token) persistent = false
 }
 
 const first = readSession()
-export const auth = reactive<{ token: string; who: string; me: Me | null }>({ token: first?.token ?? '', who: first?.who ?? '', me: null })
+/**
+ * `session` counts sessions: it goes up when one starts or ends (setSession, endSession) and stays the same when the
+ * token of the same owner is replaced. Whatever is done later with an answer, or goes on with several writes, takes
+ * the number at the start and stops when it has changed.
+ */
+export const auth = reactive<{ token: string; who: string; session: number; me: Me | null }>({
+  token: first?.token ?? '',
+  who: first?.who ?? '',
+  session: 0,
+  me: null,
+})
 
 function whoOf(me: Me): string {
   return `${me.org.id}/${me.actor.id}`
@@ -108,18 +122,15 @@ function takeProfile(me: Me): void {
 
 /** Signs in on purpose: this tab's session and the stored value become `token` and its owner. */
 export function setSession(token: string, me: Me): void {
+  auth.session++
   auth.token = token
   takeProfile(me)
   writeSession(token, auth.who)
 }
 
-/**
- * The profile of this tab's own token was read. The stored value gets the owner only if it still holds that token: a
- * value that moved meanwhile (another tab signed in, a rotation) is left as it is.
- */
-export function adoptProfile(me: Me): void {
-  takeProfile(me)
-  if (persistent && readSession()?.token === auth.token) writeSession(auth.token, auth.who)
+/** The profile of the session numbered `session` was read; it is applied only if that session is still this tab's. */
+export function adoptProfile(me: Me, session: number): void {
+  if (session === auth.session) takeProfile(me)
 }
 
 const HANDOFF_COOKIE = 'lorvik_handoff'
@@ -150,6 +161,7 @@ export function takeHandoff(): string {
 
 /** Ends this tab's session in memory. The stored value is shared with the other tabs and is left alone. */
 export function endSession(): void {
+  auth.session++
   auth.token = ''
   auth.who = ''
   auth.me = null
@@ -162,17 +174,23 @@ export function endSession(): void {
 /** Signs out on purpose: ends this tab's session and forgets the stored value, which signs the other tabs out. */
 export function clearSession(): void {
   endSession()
-  removeStored(TOKEN_KEY)
+  removeStored(SESSION_KEY)
+}
+
+/** An account was deleted: its stored session goes, and this tab's session with it, but nobody else's. */
+export function endSessionOf(who: string): void {
+  if (readSession()?.who === who) removeStored(SESSION_KEY)
+  if (auth.who === who) endSession()
 }
 
 let leaving = false
 
-// Another account or org took the browser's session, or this tab cannot tell: nothing more is sent, and the page
-// starts over, a tab on the sign-in page at the address it was asked to return to.
+// Another account or org took the browser's session: nothing more is sent, and the page starts over, a tab on the
+// sign-in page at the address it was asked to return to (replacing that history entry, which is obsolete now).
 function leave(): void {
   if (leaving) return
   leaving = true
-  if (window.location.pathname.startsWith('/login')) window.location.assign(returnPath(new URLSearchParams(window.location.search).get('next')))
+  if (window.location.pathname.startsWith('/login')) window.location.replace(returnPath(new URLSearchParams(window.location.search).get('next')))
   else window.location.reload()
 }
 
@@ -180,24 +198,24 @@ function leave(): void {
  * Compares the stored session with this tab's, in one synchronous step, and says whether this tab may send with its
  * token now. It runs right before every request or stream that uses the session token and on storage, visibility and
  * pageshow events, so an old token is never sent first and nothing is sent under another account.
+ * - storage cannot be read: this tab's session stays in memory as it is;
  * - same token: fine;
  * - another token of the same owner (a rotation): taken up in memory, nothing is asked, nothing reloads;
- * - another or unknown owner: the page starts over and nothing is sent;
- * - nothing stored: another tab signed out, so this tab's session ends.
+ * - another owner: the page starts over and nothing is sent;
+ * - nothing stored: another tab signed out, so this tab's session ends and nothing is sent.
  */
 export function syncSession(): boolean {
   if (leaving) return false
   if (!persistent) return true
   const stored = readSession()
+  if (stored === undefined) return true
   if (!stored) {
-    if (auth.token) endSession()
-    return !auth.token
+    if (!auth.token) return true
+    endSession()
+    return false
   }
-  if (stored.token === auth.token) {
-    if (!auth.who) auth.who = stored.who
-    return true
-  }
-  if (stored.who && auth.who === stored.who) {
+  if (stored.token === auth.token) return true
+  if (stored.who === auth.who) {
     auth.token = stored.token
     return true
   }
@@ -205,25 +223,32 @@ export function syncSession(): boolean {
   return false
 }
 
+/** A page restored from the back/forward cache comes back with the state it left; it compares afresh. */
+export function resumeSession(): void {
+  leaving = false
+  syncSession()
+}
+
 /** The server replaced `sent` with `next`. It is stored only if the stored value still holds `sent`; else the tabs sort it out. */
 export function tokenRotated(sent: string, next: string): void {
-  if (!persistent) {
+  const stored = persistent ? readSession() : undefined
+  if (stored === undefined) {
     if (auth.token === sent) auth.token = next
     return
   }
-  const stored = readSession()
   if (stored?.token === sent) {
-    writeSession(next, stored.who || auth.who)
+    writeSession(next, stored.who)
     if (auth.token === sent) auth.token = next
   } else syncSession()
 }
 
 /** The server refused `sent`. It is forgotten only if the stored value still holds it; else the tabs sort it out. */
 export function tokenRefused(sent: string): void {
-  if (!persistent) {
+  const stored = persistent ? readSession() : undefined
+  if (stored === undefined) {
     if (auth.token === sent) endSession()
     return
   }
-  if (readSession()?.token === sent) clearSession()
+  if (stored?.token === sent) clearSession()
   else syncSession()
 }
