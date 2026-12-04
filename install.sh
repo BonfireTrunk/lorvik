@@ -7,7 +7,11 @@
 # Environment:
 #   LORVIK_INSTALL_DIR     target directory (default $HOME/.local/bin)
 #   LORVIK_DOWNLOAD_BASE   directory or URL prefix holding the archive and
-#                          checksums.txt, replacing the GitHub release URL
+#                          checksums.txt, replacing the GitHub release URL.
+#                          A network source must be https; plain http is
+#                          accepted for localhost only. Redirects may not
+#                          leave https, and a localhost http source may not
+#                          redirect at all.
 set -eu
 
 REPO="BonfireTrunk/lorvik"
@@ -38,6 +42,20 @@ else
 	base="https://github.com/$REPO/releases/latest/download"
 fi
 
+case "$base" in
+http://*)
+	authority=${base#http://}
+	authority=${authority%%/*}
+	case "$authority" in
+	*@*) fail "refusing $base: a user name in the URL" ;;
+	esac
+	case "$authority" in
+	localhost | localhost:* | 127.0.0.1 | 127.0.0.1:* | '[::1]' | '[::1]:'*) ;;
+	*) fail "refusing $base: plain http is allowed for localhost only; use https" ;;
+	esac
+	;;
+esac
+
 install_dir=${LORVIK_INSTALL_DIR:-${HOME:?HOME is not set}/.local/bin}
 asset="lorvik_${os}_${arch}.tar.gz"
 
@@ -47,11 +65,18 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 fetch() {
 	case "$base" in
 	file://*) cp "${base#file://}/$1" "$2" ;;
-	http://* | https://*)
+	https://*)
 		if command -v curl >/dev/null 2>&1; then
-			curl -fsSL -o "$2" "$base/$1"
+			curl -fsSL --proto '=https' --proto-redir '=https' -o "$2" "$base/$1"
+		else
+			fail "curl is required for an https download: wget cannot refuse a redirect to http"
+		fi
+		;;
+	http://*)
+		if command -v curl >/dev/null 2>&1; then
+			curl -fsSL --proto '=http' --max-redirs 0 -o "$2" "$base/$1"
 		elif command -v wget >/dev/null 2>&1; then
-			wget -q -O "$2" "$base/$1"
+			wget -q --max-redirect=0 -O "$2" "$base/$1"
 		else
 			fail "curl or wget is required"
 		fi

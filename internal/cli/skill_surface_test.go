@@ -221,6 +221,19 @@ func TestSkillStaysWithinBudget(t *testing.T) {
 	}
 }
 
+// A chat holding the decide right may accept and reject a proposed decision
+// (reference/delegate.md); only revoke stays a person's.
+func TestSkillKeepsOnlyRevokeForPeople(t *testing.T) {
+	t.Parallel()
+	text := readSkill(t, "SKILL.md")
+	if re := regexp.MustCompile("`accept`[^.]{0,40}human-only"); re.MatchString(text) {
+		t.Errorf("SKILL.md calls accept human-only: %q", re.FindString(text))
+	}
+	if !strings.Contains(text, "`revoke` is human-only") {
+		t.Error("SKILL.md does not say that revoke is human-only")
+	}
+}
+
 func TestSkillAvoidsRetiredWords(t *testing.T) {
 	t.Parallel()
 	for _, name := range skillFiles {

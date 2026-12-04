@@ -90,7 +90,11 @@ jobs:
           cd "$RUNNER_TEMP/release"
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern "lorvikd_${VERSION}_linux_*.tar.gz" --pattern checksums.txt
-          sha256sum --check --strict --ignore-missing checksums.txt
+          archives=()
+          for arch in amd64 arm64; do
+            archives+=("lorvikd_${VERSION}_linux_${arch}.tar.gz")
+          done
+          "$GITHUB_WORKSPACE/scripts/check-checksums.sh" . "${archives[@]}"
           for arch in amd64 arm64; do
             mkdir "$RUNNER_TEMP/context/linux_$arch"
             tar -xzf "lorvikd_${VERSION}_linux_${arch}.tar.gz" -C "$RUNNER_TEMP/context/linux_$arch" lorvikd

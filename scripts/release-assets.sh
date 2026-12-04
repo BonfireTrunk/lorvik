@@ -30,8 +30,9 @@ if [ ! -f "dist/lorvikd_${RELEASE_VERSION}_linux_amd64.tar.gz" ]; then
   exit 1
 fi
 cp dist/*.tar.gz dist/checksums.txt "$assets_dir"/
-(cd "$assets_dir" && sha256sum --check --strict --quiet checksums.txt)
-if [ "$(ls -- "$assets_dir"/*.tar.gz | wc -l)" -ne "$(wc -l < "$assets_dir/checksums.txt")" ]; then
+mapfile -t archives < <(cd "$assets_dir" && ls -- *.tar.gz)
+scripts/check-checksums.sh "$assets_dir" "${archives[@]}"
+if [ "${#archives[@]}" -ne "$(wc -l < "$assets_dir/checksums.txt")" ]; then
   echo "release-assets: checksums.txt does not list exactly the archives" >&2
   exit 1
 fi
