@@ -1,7 +1,7 @@
 import { watch } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
 import { api } from './lib/api'
-import { auth, clearSession, setSession } from './lib/auth'
+import { adoptProfile, auth, clearSession } from './lib/auth'
 import { defaultView, readChosenView, saveChosenView } from './lib/projectView'
 import { projects, loadProjects, setCurrentProject } from './lib/projects'
 
@@ -56,11 +56,7 @@ router.beforeEach(async (to) => {
   }
   if (!auth.token) return { name: 'login', query: { next: to.fullPath } }
   try {
-    if (!auth.me) {
-      const me = await api.me()
-      // Read only now: that call replaces auth.token when the server rotated it.
-      setSession(auth.token, me)
-    }
+    if (!auth.me) adoptProfile(await api.me())
     await loadProjects()
   } catch {
     // a 401 cleared the token; other failures surface in the view

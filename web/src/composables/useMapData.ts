@@ -75,6 +75,16 @@ export function useMapData(slug: () => string, filters: () => MapFilters) {
     },
   )
 
+  /**
+   * The one sequence of every read: the counts decide the mode, so they come first, and a failed read of them keeps its
+   * error. Cards are read only if no newer operation began meanwhile, so none are read under another project's mode.
+   */
+  async function readCounted(project: string, mine: number): Promise<void> {
+    await cache.readTotal(project)
+    if (mine !== generation) return
+    await readFor(project)
+  }
+
   /** Reads what the current mode draws that the cache does not hold complete and fresh. */
   async function readFor(project: string): Promise<void> {
     const f = filters()
@@ -101,9 +111,7 @@ export function useMapData(slug: () => string, filters: () => MapFilters) {
     fetching.value = true
     error.value = null
     try {
-      // The counts decide the mode, so they come before anything else.
-      await cache.readTotal(project)
-      await readFor(project)
+      await readCounted(project, mine)
     } catch (e) {
       if (mine === generation) error.value = e
     } finally {
@@ -120,13 +128,13 @@ export function useMapData(slug: () => string, filters: () => MapFilters) {
     const mine = generation
     fetching.value = true
     try {
-      await readFor(project)
+      await readCounted(project, mine)
       if (mine === generation) error.value = null
     } catch (e) {
       if (mine === generation) error.value = e
       throw e
     } finally {
-      fetching.value = false
+      if (mine === generation) fetching.value = false
     }
   }
 

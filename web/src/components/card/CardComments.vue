@@ -31,9 +31,11 @@ function load(): Promise<void> {
 }
 
 async function post(): Promise<void> {
+  const sent = text.value
   await run(async () => {
-    await api.createComment(props.slug, props.number, text.value.trim())
-    text.value = ''
+    await api.createComment(props.slug, props.number, sent.trim())
+    // Typing goes on while the comment is posted: the box is emptied only if it still holds what was sent.
+    if (text.value === sent) text.value = ''
     await load()
   })
 }
@@ -82,7 +84,7 @@ watch(
         </div>
       </div>
       <LoadMore :has-more="hasOlder" :loading="loading" @load="loadOlder()" />
-      <LoadState :loading="false" :empty="!items.length && !error && !loadError" empty-text="No comments yet." />
+      <LoadState :loading="loading && !items.length" :empty="!loading && !items.length && !error && !loadError" empty-text="No comments yet." />
       <ErrorBanner v-if="olderFailed" :error="loadError" :retry="loadOlder" />
     </div>
   </section>

@@ -375,7 +375,7 @@ type LockStore interface {
 	// already has a row of that name.
 	InsertLock(ctx context.Context, l domain.Lock) error
 	// UpdateLockHolder rewrites holder, session, purpose, card, acquired_at
-	// and expires_at of the row with l.ID, or returns ErrNotFound.
+	// and expires_at of the row with l.ID (a renewal), or returns ErrNotFound.
 	UpdateLockHolder(ctx context.Context, l domain.Lock) error
 	// RenewLock sets expires_at of the row, or returns ErrNotFound.
 	RenewLock(ctx context.Context, id domain.ID, expiresAt time.Time) error

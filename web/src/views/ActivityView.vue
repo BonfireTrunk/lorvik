@@ -5,6 +5,7 @@ import EventRow from '../components/EventRow.vue'
 import LoadState from '../components/LoadState.vue'
 import ScopeSelect from '../components/ScopeSelect.vue'
 import { NEWEST_EVENT, api, remainingLabel } from '../lib/api'
+import { newestOnly } from '../lib/newest'
 import { useListScope } from '../composables/useListScope'
 import { subscribeEvents, type StreamState } from '../lib/stream'
 import type { LorvikEvent } from '../lib/types'
@@ -25,36 +26,50 @@ const loading = ref(true)
 const loadingOlder = ref(false)
 const state = ref<StreamState>('connecting')
 const error = ref<unknown>(null)
+// A failed "load older" keeps its own error: its Retry repeats that page, from the cursor held, and the rows stay.
+const olderError = ref<unknown>(null)
 
 const rows = computed(() => [...all.value].reverse())
 
-async function load(): Promise<void> {
+// A page read for another project or scope, or after the view was left, must not be applied.
+const reads = newestOnly()
+
+async function load(): Promise<boolean> {
+  const live = reads.begin()
   loading.value = true
   try {
     const page = await api.events({ project: project.value, before: NEWEST_EVENT, limit: PAGE })
+    if (!live()) return false
     all.value = page.items
     olderCursor.value = page.prev ?? ''
     olderRemaining.value = page.remaining
     error.value = null
   } catch (e) {
+    if (!live()) return false
     error.value = e
   } finally {
-    loading.value = false
+    if (live()) loading.value = false
   }
+  return true
 }
 
 async function loadOlder(): Promise<void> {
   if (!olderCursor.value || loadingOlder.value) return
+  const live = reads.now()
+  const from = olderCursor.value
   loadingOlder.value = true
   try {
-    const page = await api.events({ project: project.value, before: olderCursor.value, limit: PAGE })
+    const page = await api.events({ project: project.value, before: from, limit: PAGE })
+    if (!live() || olderCursor.value !== from) return
     all.value = [...page.items, ...all.value]
     olderCursor.value = page.prev ?? ''
     olderRemaining.value = page.remaining
+    olderError.value = null
   } catch (e) {
-    error.value = e
+    if (live()) olderError.value = e
   } finally {
-    loadingOlder.value = false
+    // Only the read that is still current owns the flag; `start` clears it for a new scope.
+    if (live()) loadingOlder.value = false
   }
 }
 
@@ -75,13 +90,21 @@ function connect(): void {
 
 async function start(): Promise<void> {
   stop?.()
-  await load()
-  connect()
+  stop = undefined
+  loadingOlder.value = false
+  olderError.value = null
+  all.value = []
+  olderCursor.value = ''
+  olderRemaining.value = 0
+  if (await load()) connect()
 }
 
 onMounted(start)
 watch([() => props.slug, scope], start)
-onBeforeUnmount(() => stop?.())
+onBeforeUnmount(() => {
+  reads.drop()
+  stop?.()
+})
 </script>
 
 <template>
@@ -94,11 +117,12 @@ onBeforeUnmount(() => stop?.())
     <div class="toolbar">
       <ScopeSelect v-model="scope" />
     </div>
-    <ErrorBanner :error="error" :retry="load" />
+    <ErrorBanner :error="error" :retry="start" />
     <LoadState :loading="loading" :empty="!rows.length && !error" empty-text="No events yet." />
     <ul v-if="rows.length" class="list">
       <EventRow v-for="e in rows" :key="e.id" :event="e" :slug="slug" :show-project="scope === 'all'" />
     </ul>
+    <ErrorBanner :error="olderError" :retry="loadOlder" />
     <button v-if="olderCursor && olderRemaining > 0" type="button" class="btn" :disabled="loadingOlder" @click="loadOlder">
       Load older ({{ remainingLabel(olderRemaining) }} more)
     </button>

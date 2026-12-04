@@ -1,6 +1,6 @@
 import { resolveActors } from './actors'
-import { auth, clearSession } from './auth'
-import { ApiError, MAX_PAGE, NEWEST_EVENT, api, apiUrl, authHeaders, readResponseHeaders } from './api'
+import { auth, syncSession, tokenRefused } from './auth'
+import { ApiError, MAX_PAGE, NEWEST_EVENT, api, apiUrl, authHeaders, readResponseHeaders, sessionChanged } from './api'
 import type { LorvikEvent } from './types'
 
 export type StreamState = 'connecting' | 'live' | 'polling'
@@ -121,11 +121,14 @@ function openStream(
         if (!last) {
           // No position yet: start from the newest event so only later ones arrive.
           const head = await api.events({ project: project || undefined, before: NEWEST_EVENT, limit: 1 })
+          if (signal.aborted) return
           const first = head.items[0]
           if (first) last = first.position
           break
         }
         const page = await api.events({ project: project || undefined, after: last, limit: MAX_PAGE })
+        // A poll stopped while it waited belongs to a view that is gone: nothing is delivered.
+        if (signal.aborted) return
         page.items.forEach(deliver)
         if (page.items.length < MAX_PAGE) break
       }
@@ -143,13 +146,16 @@ function openStream(
     const q = new URLSearchParams()
     if (project) q.set('project', project)
     if (last) q.set('after', last)
+    // Checked and read in one synchronous step with the fetch below, as every request is.
+    if (!syncSession()) throw sessionChanged()
+    const sent = auth.token
     const res = await fetch(apiUrl(`/api/v1/events/stream?${q.toString()}`), {
-      headers: { Accept: 'text/event-stream', ...authHeaders(auth.token) },
+      headers: { Accept: 'text/event-stream', ...authHeaders(sent) },
       signal,
     })
-    readResponseHeaders(res, false)
+    readResponseHeaders(res, sent)
     if (res.status === 401) {
-      clearSession()
+      tokenRefused(sent)
       return
     }
     if (res.status === 422 && last) {

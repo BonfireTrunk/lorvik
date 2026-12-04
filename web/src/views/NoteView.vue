@@ -10,6 +10,7 @@ import StatusBadge from '../components/StatusBadge.vue'
 import TimeAgo from '../components/TimeAgo.vue'
 import { useProjectQuery } from '../composables/useProjectQuery'
 import { ApiError, api } from '../lib/api'
+import { newestOnly } from '../lib/newest'
 import { canIn, canOrg } from '../lib/roles'
 import type { Backlink, HistoryQuery, Note } from '../lib/types'
 import IconArrowLeft from '~icons/lucide/arrow-left'
@@ -26,26 +27,36 @@ const history = ref<InstanceType<typeof RevisionHistory> | null>(null)
 const project = useProjectQuery()
 const canWrite = computed(() => (note.value?.project ? canIn(note.value.project, 'member') : canOrg('member')))
 
+// An answer for a note the view has since left must not replace the one shown: Archive acts on `note`.
+const reads = newestOnly()
+
 async function load(): Promise<void> {
+  const live = reads.begin()
   note.value = null
   try {
-    note.value = await api.note(props.noteKey, project.value)
+    const read = await api.note(props.noteKey, project.value)
+    if (!live()) return
+    note.value = read
     error.value = null
   } catch (e) {
-    error.value = e
+    if (live()) error.value = e
   }
 }
 
 async function setArchived(archive: boolean): Promise<void> {
   if (!note.value) return
+  const live = reads.now()
   busy.value = true
   try {
-    note.value = await api.updateNote(note.value.id, undefined, {
+    const saved = await api.updateNote(note.value.id, undefined, {
       version: note.value.version,
       status: archive ? 'archived' : 'active',
     })
+    if (!live()) return
+    note.value = saved
     error.value = null
   } catch (e) {
+    if (!live()) return
     error.value = e
     if (e instanceof ApiError && e.isConflict) {
       const keep = e

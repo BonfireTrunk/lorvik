@@ -15,7 +15,7 @@ const emit = defineEmits<{ close: [] }>()
 
 const route = useRoute()
 const router = useRouter()
-const cardPanel = useCardPanel(props.pageSlug)
+const cardPanel = useCardPanel(() => props.pageSlug)
 
 // Swaps push history, so the previous panel is one Back away. The router keeps
 // the previous location in history.state.back; a card there means Back
@@ -50,7 +50,7 @@ function onLinkClick(e: MouseEvent): void {
   const t = panelLinkTarget(e, router)
   if (!t) return
   e.preventDefault()
-  if (t.slug !== props.slug || t.number !== props.number) cardPanel.open(t.slug, t.number)
+  if (t.slug !== props.slug || t.number !== props.number) cardPanel.open(t.slug, t.number, false, t.bare)
 }
 </script>
 
@@ -63,7 +63,7 @@ function onLinkClick(e: MouseEvent): void {
       <router-link class="btn btn-quiet" :to="{ name: 'card', params: { slug, number } }" title="Open as page"><IconMaximize />Open as page</router-link>
     </template>
     <div @click.capture="onLinkClick">
-      <CardDetail :key="number" :slug="slug" :number="String(number)" />
+      <CardDetail :key="number" :slug="slug" :number="String(number)" @moved="(global) => cardPanel.open(global, number, true)" />
     </div>
   </SidePanel>
 </template>

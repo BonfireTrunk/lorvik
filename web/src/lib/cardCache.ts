@@ -86,6 +86,8 @@ interface Slot {
   working: boolean
   stop: () => void
   flights: Map<string, Promise<unknown>>
+  /** Per status, the number of the read whose rows are held: what an older read may not publish over. */
+  accepted: Map<CardStatus, number>
   /** Every read in progress; a re-read for a change waits for them, so it lands after any read that began before the change. */
   running: Set<Promise<unknown>>
   holders: Set<Need>
@@ -144,6 +146,7 @@ function slotFor(project: string): Slot {
       working: false,
       stop: () => undefined,
       flights: new Map(),
+      accepted: new Map(),
       running: new Set(),
       holders: new Set(),
     }
@@ -207,20 +210,33 @@ interface ListRead {
   from?: StatusList
 }
 
+// Reads are ordered by a counter, not the clock, which two reads in one millisecond share. A slot keeps, per status,
+// the number of the read whose rows it holds, and every publication of a read, a partial page included, is checked
+// against it: a read older than the one held publishes nothing.
+let readCount = 0
+
 async function readList(project: string, slot: Slot, status: CardStatus, o: ListRead): Promise<StatusList> {
   // A partial read is shown page by page, but only while it adds cards, so a
   // re-read never shrinks a list in view. It carries no stale clock until the
   // read ends, so no other reader takes it for a finished list.
-  const show = (l: StatusList, last: boolean): void => {
-    if (!alive(project, slot)) return
+  const began = Date.now()
+  const order = ++readCount
+  /** Shows the list and returns what the cache holds after it: a read older than the one held changes nothing. */
+  const show = (l: StatusList, last: boolean): StatusList => {
+    if (!alive(project, slot)) return l
     const held = slot.data.lists.get(status)
-    if (last || !held || l.items.length > held.items.length) slot.data.lists = new Map(slot.data.lists).set(status, last ? l : { ...l, at: 0 })
+    if (order < (slot.accepted.get(status) ?? 0)) return held ?? l
+    if (last || !held || l.items.length > held.items.length) {
+      slot.data.lists = new Map(slot.data.lists).set(status, last ? l : { ...l, at: 0 })
+      slot.accepted.set(status, order)
+    }
+    return last ? l : (held ?? l)
   }
   const wants = (l: StatusList): boolean => !isComplete(l) && (o.all || l.items.length < o.atLeast)
   let list = o.from
   if (!list) {
     const first = await api.cards(project, { status, limit: Math.min(MAX_PAGE, Math.max(PAGE, o.atLeast)) })
-    list = { items: first.items, next: first.next ?? '', remaining: first.remaining, at: Date.now() }
+    list = { items: first.items, next: first.next ?? '', remaining: first.remaining, at: began }
     if (wants(list)) show(list, false)
   }
   while (wants(list)) {
@@ -228,8 +244,7 @@ async function readList(project: string, slot: Slot, status: CardStatus, o: List
     list = { items: [...list.items, ...page.items], next: page.next ?? '', remaining: page.remaining, at: list.at }
     if (wants(list)) show(list, false)
   }
-  show(list, true)
-  return list
+  return show(list, true)
 }
 
 /** The cards read so far for a status; reactive. */
@@ -254,7 +269,8 @@ export async function readMore(project: string, status: CardStatus): Promise<Sta
   for (let i = 0; ; i++) {
     const held = slot.data.lists.get(status)
     if (!held) return readStatus(project, status)
-    if (i === MORE_TRIES) return held
+    // A refresh finished the list while this read was out: its cursor is empty, and nothing is appended to a complete list.
+    if (isComplete(held) || i === MORE_TRIES) return held
     const page = await track(slot, api.cards(project, { status, limit: PAGE, cursor: held.next }))
     const list = { items: [...held.items, ...page.items], next: page.next ?? '', remaining: page.remaining, at: held.at }
     if (!alive(project, slot)) return list

@@ -43,15 +43,26 @@ func lockHeld(l domain.Lock, now time.Time) error {
 		domain.ErrLockHeld, l.Name, l.Holder.Kind, l.Holder.ID, l.Session, l.Purpose, left), "wait, or pick other work")
 }
 
+// lockInsertFailed is the error of an insert: another transaction made the row first (ErrLockHeld) means this one
+// read it before, so it runs again and reads what the winner left.
+func lockInsertFailed(name, what string, err error) error {
+	if errors.Is(err, domain.ErrLockHeld) {
+		return fmt.Errorf("%w: lock %q was taken by another request meanwhile", domain.ErrRowsMoved, name)
+	}
+	return fmt.Errorf("%s lock %q: %w", what, name, err)
+}
+
 func lockExpiredEvent(l domain.Lock) map[string]any {
 	return map[string]any{"name": l.Name, "holder": toActor(l.Holder), "purpose": l.Purpose}
 }
 
 // AcquireLock takes the named lock for the caller. Any caller with the member
-// role in the org or in some project may take one. A lapsed lock is taken over
-// in place; the caller's own live lock in the same session is renewed with the
-// new purpose and writes no event, unless the call is exclusive; anyone else's
-// live lock is a 409.
+// role in the org or in some project may take one. A lapsed lock is replaced by
+// a new lease with its own id; the caller's own live lock in the same session
+// is renewed (same id) with the new purpose and writes no event, unless the
+// call is exclusive; anyone else's live lock is a 409. An insert that loses to
+// another transaction asks for the whole transaction to run again, so the
+// holder rule above decides on what that transaction left.
 func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.AcquireLock) (apitypes.Lock, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -94,13 +105,7 @@ func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.Acqu
 		switch {
 		case errors.Is(err, domain.ErrNotFound):
 			if err := tx.InsertLock(ctx, next); err != nil {
-				if errors.Is(err, domain.ErrLockHeld) {
-					// Another transaction inserted the name first.
-					if cur, gerr := tx.GetLock(ctx, p.OrgID, name); gerr == nil {
-						return lockHeld(cur, now)
-					}
-				}
-				return fmt.Errorf("insert lock %q: %w", name, err)
+				return lockInsertFailed(name, "insert", err)
 			}
 		case err != nil:
 			return fmt.Errorf("load lock %q: %w", name, err)
@@ -108,9 +113,12 @@ func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.Acqu
 			if err := s.emitSession(ctx, tx, cur.Holder, domain.UnpromptedSession, p.OrgID, nil, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur)); err != nil {
 				return err
 			}
-			next.ID = cur.ID
-			if err := tx.UpdateLockHolder(ctx, next); err != nil {
+			// A takeover is a new lease with its own id, so a release aimed at the lapsed one cannot reach it.
+			if err := tx.DeleteLock(ctx, cur.ID); err != nil {
 				return fmt.Errorf("take over lock %q: %w", name, err)
+			}
+			if err := tx.InsertLock(ctx, next); err != nil {
+				return lockInsertFailed(name, "take over", err)
 			}
 		case cur.HeldBy(p.Actor, p.Session) && !in.Exclusive:
 			next.ID, next.AcquiredAt = cur.ID, cur.AcquiredAt
@@ -172,8 +180,9 @@ func (s *Service) RenewLock(ctx context.Context, name string, in apitypes.RenewL
 }
 
 // ReleaseLock deletes a live lock. The holder may release it from any
-// session; a user who may triage may release anyone's with force.
-func (s *Service) ReleaseLock(ctx context.Context, name string, force bool) error {
+// session; a user who may triage may release anyone's with force. A
+// non-empty lockID is a precondition: the lock named must still be that lease.
+func (s *Service) ReleaseLock(ctx context.Context, name string, force bool, lockID string) error {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return err
@@ -189,6 +198,10 @@ func (s *Service) ReleaseLock(ctx context.Context, name string, force bool) erro
 		cur, err := s.liveLock(ctx, tx, p, name)
 		if err != nil {
 			return err
+		}
+		if lockID != "" && cur.ID.String() != lockID {
+			return withHint(fmt.Errorf("%w: lock %q is not the lease you looked at; it changed hands", domain.ErrLockHeld, name),
+				"look at the locks again before releasing one")
 		}
 		forced := false
 		if cur.Holder != p.Actor {

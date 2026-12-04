@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import ActorName from '../ActorName.vue'
 import KindBadge from '../KindBadge.vue'
 import AnswerForm from './AnswerForm.vue'
@@ -24,7 +25,10 @@ import TimeAgo from '../TimeAgo.vue'
 import { actorName, holderChat } from '../../lib/actors'
 import { cardActionState } from '../../composables/useCardActions'
 import { useAction } from '../../composables/useAction'
-import { api } from '../../lib/api'
+import { ApiError, api } from '../../lib/api'
+import { newestOnly } from '../../lib/newest'
+import { BARE_FLAG } from '../../lib/panelLinks'
+import { globalProjectSlug } from '../../lib/projects'
 import { canHumanIn, canIn } from '../../lib/roles'
 import { decisionWord } from '../../lib/cards'
 import IconCornerLeftUp from '~icons/lucide/corner-left-up'
@@ -34,6 +38,7 @@ import IconPencil from '~icons/lucide/pencil'
 import type { Card, CardLink } from '../../lib/types'
 
 const props = defineProps<{ slug: string; number: string }>()
+const emit = defineEmits<{ moved: [slug: string] }>()
 
 const card = ref<Card | null>(null)
 const editing = ref(false)
@@ -73,11 +78,38 @@ const stateWord = computed(() =>
   card.value && isDecision.value ? decisionWord(card.value.status, card.value.drop_reason, card.value.decision) : '',
 )
 
-async function load(): Promise<void> {
+// An answer for a card the view has since left must not replace the one shown: the actions below act on `card`.
+const reads = newestOnly()
+
+// A bare [[card:N]] names the card of the text's project, else the global project's. The link says it was bare, and
+// only then does a number the project lacks move the view to the global project; a qualified reference or a typed
+// address stays a 404.
+const route = useRoute()
+
+async function inGlobal(live: () => boolean, bare: boolean): Promise<boolean> {
+  const global = globalProjectSlug('global')
+  if (props.slug === global || !bare) return false
   try {
-    card.value = await api.card(props.slug, num.value)
+    await api.card(global, num.value)
+  } catch {
+    return false
+  }
+  if (live()) emit('moved', global)
+  return live()
+}
+
+async function load(): Promise<void> {
+  const live = reads.begin()
+  const bare = route.query[BARE_FLAG] === '1'
+  try {
+    const read = await api.card(props.slug, num.value)
+    if (!live()) return
+    card.value = read
     error.value = null
   } catch (e) {
+    if (!live()) return
+    if (e instanceof ApiError && e.status === 404 && (await inGlobal(live, bare))) return
+    if (!live()) return
     error.value = e
     return
   }
@@ -151,12 +183,16 @@ function linkLabel(l: CardLink): string {
 }
 
 onMounted(load)
+// A card closed before it was read must not run what a read does: marking its replies seen.
+onBeforeUnmount(() => reads.drop())
 // A key or menu action moved this card from outside the transition bar.
 watch(
   () => cardActionState.changed,
   (c) => c.key === `${props.slug}/${num.value}` && void load(),
 )
-watch(() => [props.slug, props.number], () => {
+// The flag of a bare reference is part of the address: a lookup belongs to the address it began under.
+watch(() => [props.slug, props.number, route.query[BARE_FLAG]], () => {
+  reads.drop()
   card.value = null
   storyTitle.value = ''
   editing.value = false
@@ -168,6 +204,7 @@ watch(() => [props.slug, props.number], () => {
   <div class="space-y-6">
     <ErrorBanner :error="error" :retry="load" />
     <LoadState :loading="!card && !error" />
+    <h1 v-if="!card" id="card-title" class="sr-only">Card #{{ number }}</h1>
 
     <template v-if="card">
       <header class="space-y-3">
