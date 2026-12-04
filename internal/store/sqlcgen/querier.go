@@ -185,9 +185,9 @@ type Querier interface {
 	// Takes the row lock a write would, and reads the row as committed at that
 	// moment: a request that locked the card sees every change committed before it.
 	LockCard(ctx context.Context, id int64) (Card, error)
-	// The lock is taken before the card is written, the order every claim path
-	// uses (claim row, then card row). Under the lock the expiry is checked
-	// again: a claim renewed, released or retaken meanwhile is not returned.
+	// The caller has locked the card first (see internal/server/lockorder.go).
+	// Under this lock the expiry is checked again: a claim renewed, released or
+	// retaken meanwhile is not returned.
 	LockExpiredClaim(ctx context.Context, arg LockExpiredClaimParams) (Claim, error)
 	// FOR UPDATE serializes the decisions that read a membership and write it
 	// back (sign-in, invite, grant, removal) inside a transaction.

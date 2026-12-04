@@ -213,9 +213,9 @@ SELECT * FROM claims WHERE expires_at <= @before::timestamptz
 ORDER BY expires_at LIMIT @max_rows;
 
 -- name: LockExpiredClaim :one
--- The lock is taken before the card is written, the order every claim path
--- uses (claim row, then card row). Under the lock the expiry is checked
--- again: a claim renewed, released or retaken meanwhile is not returned.
+-- The caller has locked the card first (see internal/server/lockorder.go).
+-- Under this lock the expiry is checked again: a claim renewed, released or
+-- retaken meanwhile is not returned.
 SELECT * FROM claims WHERE card_id = @card_id AND expires_at <= @before::timestamptz FOR UPDATE;
 
 -- name: AddCardLink :execrows

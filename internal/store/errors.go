@@ -15,6 +15,7 @@ import (
 const (
 	pgUniqueViolation = "23505"
 	pgFKViolation     = "23503"
+	pgDeadlock        = "40P01"
 )
 
 // wrap adds op as context and translates database errors into domain errors:

@@ -160,6 +160,9 @@ func bootstrap(cmd *cobra.Command, st server.Store, ids *domain.IDGen, o bootstr
 		return "", err
 	}
 	var secret string
+	// The messages are written once the transaction has committed, so a run
+	// that is retried says nothing twice.
+	var report func()
 	err := st.WithTx(ctx, func(tx server.Store) error {
 		orgs, err := tx.ListOrgs(ctx)
 		if err != nil {
@@ -187,12 +190,17 @@ func bootstrap(cmd *cobra.Command, st server.Store, ids *domain.IDGen, o bootstr
 			return fmt.Errorf("create token: %w", err)
 		}
 		secret = sec
-		fmt.Fprintf(stderr, "created org %s (%s) and user %s (%s)\n", org.Name, org.ID, u.Login, u.ID)
-		if hash != nil {
-			fmt.Fprintln(stderr, "password login enabled for the user when the server runs with LORVIK_AUTH_PASSWORD=true")
+		report = func() {
+			fmt.Fprintf(stderr, "created org %s (%s) and user %s (%s)\n", org.Name, org.ID, u.Login, u.ID)
+			if hash != nil {
+				fmt.Fprintln(stderr, "password login enabled for the user when the server runs with LORVIK_AUTH_PASSWORD=true")
+			}
+			fmt.Fprintf(stderr, "token secret follows on stdout; it is shown once and expires %s\n", t.ExpiresAt.UTC().Format(time.RFC3339))
 		}
-		fmt.Fprintf(stderr, "token secret follows on stdout; it is shown once and expires %s\n", t.ExpiresAt.UTC().Format(time.RFC3339))
 		return nil
 	})
+	if err == nil {
+		report()
+	}
 	return secret, err
 }

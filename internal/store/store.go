@@ -10,12 +10,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
 
+	"github.com/BonfireTrunk/lorvik/internal/domain"
 	"github.com/BonfireTrunk/lorvik/internal/store/sqlcgen"
 )
 
@@ -80,13 +82,59 @@ func (s *Store) Ping(ctx context.Context) error {
 	return nil
 }
 
+// txAttempts is how often the outermost WithTx runs its function when the
+// database picks it as a deadlock victim or it reports domain.ErrRowsMoved.
+const txAttempts = 3
+
 // WithTx runs fn in a transaction, committing when fn returns nil and rolling
 // back otherwise. Called on a transaction-scoped Store it reuses that
 // transaction.
+//
+// The outermost call runs fn again, in a new transaction, up to txAttempts
+// times in all, when Postgres aborts it for a deadlock (40P01) or fn returns
+// domain.ErrRowsMoved. So fn must be safe to run twice: it assigns what it
+// returns to the caller instead of adding to it, and does nothing outside the
+// transaction. The last failure is returned as a version conflict.
 func (s *Store) WithTx(ctx context.Context, fn func(tx *Store) error) error {
 	if s.inTx {
 		return fn(s)
 	}
+	var err error
+	for attempt := 1; attempt <= txAttempts; attempt++ {
+		if err = s.runTx(ctx, fn); !retryable(err) {
+			return err
+		}
+		if attempt < txAttempts {
+			// A short, growing pause so the two victims of a deadlock do not
+			// start over in step.
+			t := time.NewTimer(time.Duration(attempt) * 10 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return err
+			case <-t.C:
+			}
+		}
+	}
+	if errors.Is(err, domain.ErrRowsMoved) {
+		return err
+	}
+	return fmt.Errorf("deadlock detected, nothing was changed: %w", domain.ErrVersionConflict)
+}
+
+// retryable reports whether a failed transaction is to run again.
+func retryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, domain.ErrRowsMoved) {
+		return true
+	}
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == pgDeadlock
+}
+
+func (s *Store) runTx(ctx context.Context, fn func(tx *Store) error) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)

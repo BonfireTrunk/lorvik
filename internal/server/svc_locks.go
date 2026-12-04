@@ -351,6 +351,7 @@ func (s *Service) sweepLocks(ctx context.Context, now time.Time) (int, error) {
 func (s *Service) expireLock(ctx context.Context, l domain.Lock, now time.Time) (bool, error) {
 	done := false
 	err := s.store.WithTx(ctx, func(tx Store) error {
+		done = false
 		cur, err := tx.GetLock(ctx, l.OrgID, l.Name)
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil

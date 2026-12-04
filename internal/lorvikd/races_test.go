@@ -28,11 +28,13 @@ import (
 
 const (
 	defaultTestDatabaseURL = "postgres://lorvik:lorvik@localhost:5432/lorvik_test?sslmode=disable"
-	appName                = "lorvikd_races"
 	testDeadline           = 60 * time.Second
 )
 
 var (
+	// appName is the application name of this process's connections, so a
+	// lock wait of another run on the same server is never taken for ours.
+	appName   = fmt.Sprintf("lorvikd_races_%d", os.Getpid())
 	testStore *store.Store
 	probe     *pgxpool.Pool
 	gen       *domain.IDGen
@@ -42,19 +44,22 @@ var (
 func TestMain(m *testing.M) { os.Exit(run(m)) }
 
 func run(m *testing.M) int {
-	url := os.Getenv("LORVIK_TEST_DATABASE_URL")
+	url, explicit := os.LookupEnv("LORVIK_TEST_DATABASE_URL")
 	if url == "" {
-		url = defaultTestDatabaseURL
+		url, explicit = defaultTestDatabaseURL, false
 	}
-	sep := "?"
-	if strings.Contains(url, "?") {
-		sep = "&"
-	}
-	url += sep + "application_name=" + appName + "&pool_max_conns=16"
+	// PGAPPNAME reaches the connection whether the setting is a URL or a
+	// keyword string.
+	os.Setenv("PGAPPNAME", appName)
+	url = withPoolSize(url, 16)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	st, err := store.Open(ctx, url)
 	if err != nil {
+		if explicit {
+			fmt.Fprintf(os.Stderr, "open LORVIK_TEST_DATABASE_URL: %v\n", err)
+			return 1
+		}
 		skip = fmt.Sprintf("test database unavailable: %v", err)
 		return m.Run()
 	}
@@ -63,6 +68,7 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "migrate test database: %v\n", err)
 		return 1
 	}
+	os.Setenv("PGAPPNAME", appName+"_probe")
 	if probe, err = pgxpool.New(ctx, url); err != nil {
 		fmt.Fprintf(os.Stderr, "open probe: %v\n", err)
 		return 1
@@ -76,6 +82,23 @@ func run(m *testing.M) int {
 	return m.Run()
 }
 
+// withPoolSize sets the pool's size unless the setting already does, for a URL
+// and for a keyword string alike.
+func withPoolSize(url string, n int) string {
+	if strings.Contains(url, "pool_max_conns") {
+		return url
+	}
+	param := fmt.Sprintf("pool_max_conns=%d", n)
+	switch {
+	case !strings.Contains(url, "://"):
+		return url + " " + param
+	case strings.Contains(url, "?"):
+		return url + "&" + param
+	default:
+		return url + "?" + param
+	}
+}
+
 // gate stops the first transaction that reaches a hook point until released.
 type gate struct {
 	reached chan struct{}
@@ -85,6 +108,9 @@ type gate struct {
 type hooks struct {
 	mu    sync.Mutex
 	gates map[string]*gate
+	// fail reports a gate that was never released; it runs on a request's
+	// goroutine, so it must not stop the test.
+	fail func(msg string)
 }
 
 // arm makes the next call that reaches point wait.
@@ -108,6 +134,7 @@ func (h *hooks) pause(point string) {
 	select {
 	case <-g.release:
 	case <-time.After(testDeadline):
+		h.fail("a request waited at hook point " + point + " and was never released")
 	}
 }
 
@@ -165,6 +192,28 @@ func (s hookStore) ListCards(ctx context.Context, projectID domain.ID, f query.C
 	return cs, n, err
 }
 
+func (s hookStore) LockCard(ctx context.Context, id domain.ID) (domain.Card, error) {
+	c, err := s.Store.LockCard(ctx, id)
+	s.h.pause("LockCard.after:" + id.String())
+	return c, err
+}
+
+func (s hookStore) GetCardByNumber(ctx context.Context, projectID domain.ID, number int64) (domain.Card, error) {
+	c, err := s.Store.GetCardByNumber(ctx, projectID, number)
+	s.h.pause("GetCardByNumber.after")
+	return c, err
+}
+
+func (s hookStore) CreateCard(ctx context.Context, c domain.Card) (domain.Card, error) {
+	s.h.pause("CreateCard.before")
+	return s.Store.CreateCard(ctx, c)
+}
+
+func (s hookStore) GetNotePage(ctx context.Context, id domain.ID) (string, error) {
+	s.h.pause("GetNotePage.before")
+	return s.Store.GetNotePage(ctx, id)
+}
+
 func (s hookStore) GetCardPage(ctx context.Context, id domain.ID) (string, error) {
 	s.h.pause("GetCardPage.before")
 	return s.Store.GetCardPage(ctx, id)
@@ -200,7 +249,7 @@ func newHarness(t *testing.T) *harness {
 		}
 		return server.Principal{Actor: u.Ref(), OrgID: org.ID, OrgRole: domain.RoleOwner, HasOrgRole: true, Scope: domain.ScopeWrite}
 	}
-	h := &harness{t: t, hooks: &hooks{gates: map[string]*gate{}}, org: org, alice: owner("alice"), bob: owner("bob")}
+	h := &harness{t: t, hooks: &hooks{gates: map[string]*gate{}, fail: func(msg string) { t.Error(msg) }}, org: org, alice: owner("alice"), bob: owner("bob")}
 	h.proj, err = testStore.CreateProject(ctx, domain.Project{ID: gen.New(), OrgID: org.ID, Slug: "main", Name: "main", Visibility: domain.VisibilityOrg,
 		Concurrency: domain.ConcurrencyParallel, Scope: domain.ProjectScopeProject, Lease: 30 * time.Minute, CreatedBy: h.alice.Actor,
 		Status: domain.RecordActive, CreatedAt: now, UpdatedAt: now})
@@ -260,9 +309,13 @@ func (h *harness) settle(j *job) (queued bool) {
 		if j.finished() {
 			return false
 		}
+		// A backend of this run that waits on a lock held by another backend of
+		// this run: the second request queued behind the stopped first one.
 		var n int
-		err := probe.QueryRow(h.t.Context(), `SELECT count(*) FROM pg_stat_activity
-			WHERE datname = current_database() AND application_name = $1 AND wait_event_type = 'Lock'`, appName).Scan(&n)
+		err := probe.QueryRow(h.t.Context(), `SELECT count(*) FROM pg_stat_activity w
+			WHERE w.datname = current_database() AND w.application_name = $1 AND w.wait_event_type = 'Lock'
+			  AND EXISTS (SELECT 1 FROM unnest(pg_blocking_pids(w.pid)) b
+			              JOIN pg_stat_activity h ON h.pid = b AND h.application_name = $1)`, appName).Scan(&n)
 		if err != nil {
 			h.t.Fatalf("poll pg_stat_activity: %v", err)
 		}

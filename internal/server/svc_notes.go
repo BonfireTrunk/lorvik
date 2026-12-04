@@ -67,6 +67,9 @@ const noteList = "notes"
 
 // ListNotes returns one page of note briefs, most recently updated first.
 func (s *Service) ListNotes(ctx context.Context, in apitypes.ListNotesParams) (apitypes.NoteList, error) {
+	// A blank q is no query; it is decided here once, for the filter, the
+	// snapshot and the cursor alike.
+	in.Query = strings.TrimSpace(in.Query)
 	p, err := s.principal(ctx)
 	if err != nil {
 		return apitypes.NoteList{}, err
@@ -148,6 +151,9 @@ func (s *Service) noteProject(ctx context.Context, st Store, p Principal, slug s
 func (s *Service) loadNote(ctx context.Context, st Store, p Principal, projectSlug, key string) (access, domain.Note, error) {
 	if id, err := domain.ParseID(key); err == nil && id.Plausible() {
 		n, err := st.GetNote(ctx, id)
+		if err != nil && !errors.Is(err, domain.ErrNotFound) {
+			return access{}, domain.Note{}, fmt.Errorf("note %s: %w", key, err)
+		}
 		if err == nil && n.OrgID == p.OrgID {
 			a, err := s.accessByID(ctx, st, p, n.ProjectID)
 			if err != nil {
@@ -155,7 +161,8 @@ func (s *Service) loadNote(ctx context.Context, st Store, p Principal, projectSl
 			}
 			return a, n, nil
 		}
-		// A number that is no note's id may still be a slug.
+		// A number that is no note's id (or the id of another org's note) may
+		// still be a slug.
 		if projectSlug == "" {
 			return access{}, domain.Note{}, fmt.Errorf("note %s: %w", key, domain.ErrNotFound)
 		}
@@ -216,6 +223,16 @@ func (s *Service) UpdateNote(ctx context.Context, projectSlug, key string, in ap
 				return perr
 			}
 			if old == *in.Page {
+				// The page was read after the note; the note must still be at
+				// the version the caller sent, or the page may be another
+				// version's.
+				cur, gerr := tx.GetNote(ctx, n.ID)
+				if gerr != nil {
+					return fmt.Errorf("reload note %q: %w", n.Slug, gerr)
+				}
+				if verr := versionCheck(cur.Version, in.Version, fmt.Sprintf("note %q", n.Slug)); verr != nil {
+					return verr
+				}
 				out = n
 				return nil
 			}
