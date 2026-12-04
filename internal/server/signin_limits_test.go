@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -109,8 +110,10 @@ func TestLoginRefusesAnUnknownLoginAWrongPasswordAndAnUnreadableHashAlike(t *tes
 			t.Errorf("security log lacks %q:\n%s", want, out)
 		}
 	}
+	// A hash is random hex, which can spell "ada".
+	typed := regexp.MustCompile(`login_hash=[0-9a-f]+`).ReplaceAllString(out, "")
 	for _, never := range []string{"ada", "nobody", "wrong password"} {
-		if strings.Contains(out, never) {
+		if strings.Contains(typed, never) {
 			t.Errorf("security log holds %q:\n%s", never, out)
 		}
 	}
