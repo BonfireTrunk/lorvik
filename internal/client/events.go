@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -76,6 +77,25 @@ func (c *Client) Inbox(ctx context.Context, p InboxParams) (apitypes.Inbox, erro
 // ctx ends, the stream closes or fn returns an error. An empty after starts
 // at the current head. A clean end of stream or a cancelled ctx returns nil.
 func (c *Client) StreamEvents(ctx context.Context, project, after string, fn func(apitypes.Event) error) error {
+	err := c.streamEvents(ctx, project, after, fn)
+	if ae, ok := errors.AsType[*APIError](err); ok && ae.Status == http.StatusUnauthorized && c.Renew != nil {
+		// A stream opened with a token the server refuses is renewed like any
+		// other request, once; a follower must not end for a token that can be
+		// replaced.
+		refused := c.Token()
+		secret, rerr := c.Renew(ctx, refused)
+		if rerr != nil {
+			return rerr
+		}
+		if secret != "" && secret != refused {
+			c.SetToken(secret)
+			return c.streamEvents(ctx, project, after, fn)
+		}
+	}
+	return err
+}
+
+func (c *Client) streamEvents(ctx context.Context, project, after string, fn func(apitypes.Event) error) error {
 	v := url.Values{}
 	setIf(v, "project", project)
 	setIf(v, "after", after)

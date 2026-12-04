@@ -30,7 +30,6 @@ function findLorvik(cwd: string, path: string | undefined): string | undefined {
 export default function lorvikWake(pi: ExtensionAPI): void {
   const environment = { ...process.env };
   let sessionId: string | undefined;
-  let warnedAboutConfig = false;
   let stopListener: () => Promise<void> = async () => {};
 
   pi.on("session_start", async (_event, ctx) => {
@@ -42,16 +41,6 @@ export default function lorvikWake(pi: ExtensionAPI): void {
     if (!hasBinding(ctx.cwd)) return;
     const executable = findLorvik(ctx.cwd, environment.PATH);
     if (!executable) return;
-    if (!environment.LORVIK_CONFIG?.trim()) {
-      if (!warnedAboutConfig && ctx.hasUI) {
-        warnedAboutConfig = true;
-        ctx.ui.notify(
-          "Lorvik wake disabled: set LORVIK_CONFIG before starting Pi to select this agent's config.",
-          "warning",
-        );
-      }
-      return;
-    }
 
     const child = spawn(executable, ["inbox", "--follow"], {
       cwd: ctx.cwd,

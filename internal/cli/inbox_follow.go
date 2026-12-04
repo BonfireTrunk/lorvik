@@ -87,47 +87,56 @@ func (a *app) printWake(ctx context.Context, wake []apitypes.Event) error {
 // when retrying cannot help (a rejected token, a bad request).
 func (f *follower) run(ctx context.Context) error {
 	cursor := f.c.Cursor
-	if cursor == "" {
-		head, err := f.c.EventHead(ctx)
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return nil
-			default:
-				return err
-			}
-		}
-		cursor = head
-	}
 	delay := f.minWait
+	for cursor == "" {
+		head, err := f.c.EventHead(ctx)
+		if err == nil {
+			cursor = head
+			break
+		}
+		if stop, err := f.pause(ctx, err, f.now(), &delay); stop {
+			return err
+		}
+	}
 	for {
 		began := f.now()
 		done, err := f.session(ctx, &cursor)
 		if done {
 			return nil
 		}
-		select {
-		case <-ctx.Done():
-			return nil
-		default:
-		}
 		if err == nil {
 			err = errStreamClosed
 		}
-		if permanent(err) {
+		if stop, err := f.pause(ctx, err, began, &delay); stop {
 			return err
 		}
-		if f.now().Sub(began) >= f.stable {
-			delay = f.minWait
-		}
-		fmt.Fprintf(f.errOut, "lorvik: inbox --follow: %v; retrying in %s\n", err, delay)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(delay):
-		}
-		delay = min(delay*2, f.maxWait)
 	}
+}
+
+// pause handles a failure that may pass: it says so, waits out the delay and
+// doubles it. stop is true, with the error to return, when the follow is over:
+// interrupted (nil) or failed in a way a retry would repeat. began is when the
+// attempt started; one that lasted followStable restarts the delay.
+func (f *follower) pause(ctx context.Context, err error, began time.Time, delay *time.Duration) (stop bool, _ error) {
+	select {
+	case <-ctx.Done():
+		return true, nil
+	default:
+	}
+	if permanent(err) {
+		return true, err
+	}
+	if f.now().Sub(began) >= f.stable {
+		*delay = f.minWait
+	}
+	fmt.Fprintf(f.errOut, "lorvik: inbox --follow: %v; retrying in %s\n", err, *delay)
+	select {
+	case <-ctx.Done():
+		return true, nil
+	case <-time.After(*delay):
+	}
+	*delay = min(*delay*2, f.maxWait)
+	return false, nil
 }
 
 // permanent reports a client error that a retry would repeat.

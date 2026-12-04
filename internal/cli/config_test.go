@@ -36,8 +36,8 @@ func TestParseTOML(t *testing.T) {
 	}{
 		{"pairs and comments", "# c\nproject = \"demo\"\n\napi_url='http://x:1'\n", map[string]string{"project": "demo", "api_url": "http://x:1"}, ""},
 		{"escapes", `token = "a\"b\\c"`, map[string]string{"token": `a"b\c`}, ""},
-		{"numbers are skipped", "n = 3\nproject = \"p\"\n", map[string]string{"project": "p"}, ""},
-		{"a bare true or false is read as the word", "a = false # why\nb = true\nc = maybe\n", map[string]string{"a": "false", "b": "true"}, ""},
+		{"a number is kept as its text, never read as absent", "n = 3\nproject = \"p\"\n", map[string]string{"n": "3", "project": "p"}, ""},
+		{"a bare true or false is read as the word", "a = false # why\nb = true\nc = maybe\n", map[string]string{"a": "false", "b": "true", "c": "maybe"}, ""},
 		{"table entries are not root keys", "[t]\nn = 3\nproject = \"p\"\n", map[string]string{}, ""},
 		{"root keys before a table win over its entries", "project = \"root\"\n[t]\nproject = \"p\"\ntoken = \"x\"\n", map[string]string{"project": "root"}, ""},
 		{"trailing comment after string", `project = "p" # note`, map[string]string{"project": "p"}, ""},

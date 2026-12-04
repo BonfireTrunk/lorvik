@@ -622,7 +622,7 @@ func TestRequestBodiesAreNotHTMLEscaped(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		got = string(b)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte("{}"))
+		_, _ = w.Write([]byte(`{"id":"1","number":1}`))
 	}, "tok")
 	if _, err := c.CreateCard(t.Context(), "lorvik", apitypes.CreateCard{Title: "t", Page: "<p>a & b</p>"}); err != nil {
 		t.Fatal(err)
@@ -663,6 +663,76 @@ func TestRedirectToAnotherOriginIsRefusedAndKeepsTheToken(t *testing.T) {
 	}
 	if v := leaked.Load(); v != nil {
 		t.Errorf("the other server got a request with Authorization %q", v)
+	}
+}
+
+// A proxy that redirects an old API prefix answers a POST with a 302; the
+// client would follow it with a GET, whose list answer reads as a card.
+func TestRedirectThatChangesAWriteIntoAReadIsRefused(t *testing.T) {
+	t.Parallel()
+	var got []string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodPost {
+			http.Redirect(w, r, apiPrefix+"/projects/lorvik/cards?moved=1", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}, "secret")
+	_, err := c.CreateCard(t.Context(), "lorvik", apitypes.CreateCard{Title: "t"})
+	if err == nil || !strings.Contains(err.Error(), "refused a redirect") {
+		t.Fatalf("CreateCard = %v, want the redirect refused", err)
+	}
+	if _, down := errors.AsType[*ConnError](err); down {
+		t.Errorf("CreateCard = %v: a refused redirect must not count as an unreachable server", err)
+	}
+	if len(got) != 1 {
+		t.Errorf("requests = %v, want only the POST", got)
+	}
+}
+
+func TestCreateCardWithoutACardInTheAnswerIsAnError(t *testing.T) {
+	t.Parallel()
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = w.Write([]byte(`{"items":[]}`))
+	}, "secret")
+	if _, err := c.CreateCard(t.Context(), "lorvik", apitypes.CreateCard{Title: "t"}); err == nil {
+		t.Error("CreateCard succeeded on an answer that holds no card")
+	}
+}
+
+// A listener whose token the server refuses when the stream opens gets it
+// renewed, as every other request does, instead of ending.
+func TestStreamOpenedWithARefusedTokenIsRenewedOnce(t *testing.T) {
+	t.Parallel()
+	var seen []string
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Header.Get("Authorization"))
+		if r.Header.Get("Authorization") != "Bearer fresh" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"title":"Unauthorized","status":401}`))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"1\"}\n\n"))
+	}, "stale")
+	var renewed []string
+	c.Renew = func(_ context.Context, refused string) (string, error) {
+		renewed = append(renewed, refused)
+		return "fresh", nil
+	}
+	var got []string
+	err := c.StreamEvents(t.Context(), "", "", func(e apitypes.Event) error {
+		got = append(got, e.ID)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamEvents = %v, want the renewed token to open the stream", err)
+	}
+	if len(renewed) != 1 || renewed[0] != "stale" || len(got) != 1 || len(seen) != 2 || c.Token() != "fresh" {
+		t.Errorf("renewed %v, events %v, requests %v, token %q", renewed, got, seen, c.Token())
 	}
 }
 

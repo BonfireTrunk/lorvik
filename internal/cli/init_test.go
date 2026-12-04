@@ -239,6 +239,38 @@ func TestInitWritesBindingAndNeverPromptsOffTTY(t *testing.T) {
 	}
 }
 
+// A binding that is a symbolic link points at a file that may be shared with
+// another checkout; init must not truncate it, and must not create the project
+// first.
+func TestInitRefusesToWriteThroughASymlinkedBinding(t *testing.T) {
+	t.Parallel()
+	var posts int
+	srv := serve(t, map[string]http.HandlerFunc{
+		"GET /api/v1/projects/newproj": problem(404, apitypes.Problem{Title: "Not Found"}),
+		"POST /api/v1/projects": func(w http.ResponseWriter, r *http.Request) {
+			posts++
+			reply(201, apitypes.Project{Slug: "newproj"})(w, r)
+		},
+	})
+	h := newHarness(t, srv)
+	shared := filepath.Join(t.TempDir(), "shared.toml")
+	const original = "project = \"other\"\napi_url = \"http://example.test\"\ntoken_hint = \"keep\"\n"
+	write(t, shared, original)
+	if err := os.Symlink(shared, filepath.Join(h.cwd, bindingFile)); err != nil {
+		t.Skip("cannot make a symlink here:", err)
+	}
+	err := h.run(t, "init", "-p", "newproj", "--create")
+	if err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		t.Fatalf("err = %v, want a refusal naming the symbolic link", err)
+	}
+	if b, _ := os.ReadFile(shared); string(b) != original {
+		t.Errorf("shared file = %q, want it untouched", b)
+	}
+	if posts != 0 {
+		t.Errorf("%d projects created, want none before the refusal", posts)
+	}
+}
+
 func TestInitInteractivePreselection(t *testing.T) {
 	t.Parallel()
 	lorvik := proj("lorvik", "Lorvik", "owner", "org")

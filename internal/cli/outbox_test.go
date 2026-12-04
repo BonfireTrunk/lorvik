@@ -1382,6 +1382,30 @@ func TestARefusedRedirectIsNotQueued(t *testing.T) {
 	}
 }
 
+// A proxy that redirects a write to a read must not make the replay look
+// successful: the entry stays queued and the command fails.
+func TestReplayedAddThroughAWriteToReadRedirectStaysQueued(t *testing.T) {
+	t.Parallel()
+	srv := serve(t, map[string]http.HandlerFunc{
+		"POST /api/v1/projects/demo/cards": func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "/api/v1/projects/demo/cards?moved=1", http.StatusFound)
+		},
+		"GET /api/v1/projects/demo/cards": reply(200, apitypes.CardList{Items: []apitypes.CardBrief{}}),
+	})
+	h := newQueueHarness(t, srv.URL)
+	h.seed(t, srv.URL, addEntry("A", "Fix login"))
+	err := h.run(t, "sync")
+	if err == nil {
+		t.Fatalf("sync succeeded; stdout %q", h.out.String())
+	}
+	if es := h.queue(t, srv.URL); len(es) != 1 || es[0].ID != "A" {
+		t.Errorf("queue = %+v, want the add kept", es)
+	}
+	if strings.Contains(h.out.String(), "sent") {
+		t.Errorf("stdout = %q, must not report the add as sent", h.out.String())
+	}
+}
+
 func envOwner(t *testing.T, h *harness) string {
 	t.Helper()
 	owner, ok := (&app{f: h.f}).outboxOwner()

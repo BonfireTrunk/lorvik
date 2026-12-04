@@ -4,16 +4,21 @@ For Pi 1.5.0. Copy or symlink `lorvik-wake.ts` into
 `~/.pi/agent/extensions/`, or test it with:
 
 ```sh
-LORVIK_CONFIG=/absolute/path/to/agent.toml pi -e /absolute/path/to/lorvik-wake.ts
+pi -e /absolute/path/to/lorvik-wake.ts
 ```
 
 Install it once; loading both the global copy and `-e` creates two listeners.
 Put this revision's `lorvik` CLI (with `PI_SESSION_ID` detection) on Pi's PATH.
 Start in a directory with a `.lorvik.toml` in it or an ancestor.
-Export `LORVIK_CONFIG` **before starting Pi**. Setting it only
-inside a bash tool call cannot configure the extension. Missing config produces
-one UI warning per extension instance; outside a bound repo or without the CLI,
-the extension does nothing.
+Leave `LORVIK_CONFIG` and `LORVIK_TOKEN` unset. The listener runs with Pi's
+`PI_SESSION_ID`, so the CLI recognises the chat and acts as the agent
+`pi@<machine>`, registered and renewed from your `lorvik login`
+(`reference/commands.md`, Tokens). The listener therefore outlives the agent's
+one-hour token: the CLI renews it before each read and when the server refuses
+it. If you do export `LORVIK_CONFIG` or `LORVIK_TOKEN`, Pi's chat and the
+listener share that explicit credential, which is not renewed, and both stop
+being authorised when it ends. Outside a bound repo or without the CLI, the
+extension does nothing.
 
 It runs `lorvik inbox --follow` with Pi's current `PI_SESSION_ID`, batches lines
 for 250 ms, and sends a user message with `deliverAs: "followUp"`. Idle chats

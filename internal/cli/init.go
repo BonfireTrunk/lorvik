@@ -120,6 +120,9 @@ func (a *app) initPlain(ctx context.Context, o initOpts, s Settings, cwd string)
 	if err := a.notSignedIn(s); err != nil {
 		return err
 	}
+	if err := checkBindingTarget(cwd); err != nil {
+		return err
+	}
 	slug, derived := s.Project, false
 	if slug == "" {
 		slug, derived = slugify(filepath.Base(cwd)), true
@@ -190,9 +193,14 @@ func (a *app) missingProject(ctx context.Context, c *client.Client, slug string,
 }
 
 // writeBinding writes dir/.lorvik.toml with the project and the api_url from
-// --api-url, else the one already in that file.
+// --api-url, else the one already in that file. It refuses a symlink: writing
+// through it would replace the whole file it points to, which another
+// checkout may share, with these two keys.
 func (a *app) writeBinding(dir, slug string) (string, error) {
 	path := filepath.Join(dir, bindingFile)
+	if err := checkBindingTarget(dir); err != nil {
+		return "", err
+	}
 	apiURL := a.apiURL
 	if apiURL == "" {
 		old, err := readTOMLFile(path)
@@ -206,6 +214,17 @@ func (a *app) writeBinding(dir, slug string) (string, error) {
 		return "", fmt.Errorf("write %s: %w", bindingFile, err)
 	}
 	return path, nil
+}
+
+// checkBindingTarget fails when dir's binding file is a symbolic link. init
+// asks it before it creates anything on the server, so a refused write leaves
+// no project behind.
+func checkBindingTarget(dir string) error {
+	path := filepath.Join(dir, bindingFile)
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symbolic link; init will not write through it. Edit the file it points to, or replace the link with a regular file and run init again", path)
+	}
+	return nil
 }
 
 // gitRoot walks up from dir to the top of its git working tree (isGitRoot).
@@ -311,6 +330,9 @@ func (a *app) initInteractive(ctx context.Context, o initOpts, s Settings, cwd s
 
 	target, inRepo, err := a.chooseTarget(ctx, p, cwd)
 	if err != nil {
+		return err
+	}
+	if err := checkBindingTarget(target); err != nil {
 		return err
 	}
 

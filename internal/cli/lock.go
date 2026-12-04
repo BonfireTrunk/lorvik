@@ -184,7 +184,9 @@ other agents may already think the lock is free. Otherwise lorvik exits with
 the command's exit code. The command keeps stdin, stdout and stderr, and
 nothing else is printed on stdout. A SIGINT or SIGTERM to lorvik is forwarded
 to the command, then the lock is released. The -- before the command is
-required.
+required. A second 'lock run' of the same name from the same chat is refused
+like any other holder's (exit 4, or it waits with --wait), where 'lorvik lock'
+from that chat renews the lease.
 
 Example:
   lorvik lock run schema -m "regenerating sqlc" -- task generate`,
@@ -201,6 +203,7 @@ Example:
 			if err != nil {
 				return err
 			}
+			in.Exclusive = true
 			c, err := a.client()
 			if err != nil {
 				return err

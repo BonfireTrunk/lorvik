@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -223,6 +224,25 @@ func (a *app) emit(v any, human func(p *cmdutil.Printer)) error {
 		return cmdutil.WriteJSON(a.out(), v)
 	}
 	human(a.printer())
+	return nil
+}
+
+// deliver runs a command's output step into a buffer and writes it to stdout
+// in one go, so the caller learns whether it all arrived before it records
+// that it was read.
+func (a *app) deliver(emit func() error) error {
+	streams := a.f.IOStreams
+	real := streams.Out
+	var buf bytes.Buffer
+	streams.Out = &buf
+	err := emit()
+	streams.Out = real
+	if err != nil {
+		return err
+	}
+	if _, err := buf.WriteTo(real); err != nil {
+		return fmt.Errorf("write output: %w", err)
+	}
 	return nil
 }
 

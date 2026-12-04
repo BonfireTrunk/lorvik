@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -76,6 +77,9 @@ func (c *Client) GetCardPage(ctx context.Context, slug string, n int64) (apitype
 func (c *Client) CreateCard(ctx context.Context, slug string, in apitypes.CreateCard) (apitypes.Card, error) {
 	var out apitypes.Card
 	err := c.do(ctx, http.MethodPost, "/projects/"+seg(slug)+"/cards", in, &out)
+	if err == nil && out.Number == 0 {
+		return apitypes.Card{}, fmt.Errorf("create card: the server answered without a card")
+	}
 	return out, err
 }
 

@@ -99,11 +99,17 @@ func NewTransport() http.RoundTripper {
 }
 
 // stayOnOrigin follows a redirect only within the origin the request started
-// on. Go's own rule keeps the Authorization header across a change of port or
-// scheme and to any subdomain, which would hand the token to another server.
+// on, and only with the method the request had. Go's own rule keeps the
+// Authorization header across a change of port or scheme and to any subdomain,
+// which would hand the token to another server, and turns a POST into a GET on
+// a 301, 302 or 303: the write is never made and the GET's answer would read
+// as its result.
 func stayOnOrigin(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return redirectError("stopped after 10 redirects")
+	}
+	if req.Method != via[0].Method {
+		return redirectError(fmt.Sprintf("refused a redirect that turns %s into %s", via[0].Method, req.Method))
 	}
 	if !SameOrigin(req.URL, via[0].URL) {
 		return redirectError(fmt.Sprintf("refused a redirect to %s://%s: not the server the request was for", req.URL.Scheme, req.URL.Host))

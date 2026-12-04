@@ -235,6 +235,39 @@ func TestFollowRenewsTheAgentTokenItOutlives(t *testing.T) {
 	}
 }
 
+// A listener whose agent token the server refuses on opening the stream, as
+// when this machine's clock runs behind the server's, renews it and goes on.
+func TestFollowRenewsAnAgentTokenTheStreamRefuses(t *testing.T) {
+	t.Parallel()
+	var opens atomic.Int32
+	var reads atomic.Int32
+	s := &agentServer{t: t, extra: map[string]http.HandlerFunc{
+		"GET /api/v1/events": reply(200, apitypes.EventList{Items: []apitypes.Event{plainEvent("5", 5)}}),
+		"GET /api/v1/inbox": func(w http.ResponseWriter, r *http.Request) {
+			in := apitypes.Inbox{Cursor: "6", Events: []apitypes.Event{plainEvent("6", 6)}}
+			if reads.Add(1) > 1 {
+				in = apitypes.Inbox{Cursor: "8", Events: []apitypes.Event{wakeEvent("8", 42)}}
+			}
+			reply(200, in)(w, r)
+		},
+		"GET /api/v1/events/stream": func(w http.ResponseWriter, r *http.Request) {
+			if opens.Add(1) == 1 {
+				problem(401, apitypes.Problem{Title: "Unauthorized"})(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+		},
+		"GET /api/v1/actors": reply(200, fixtureActors()),
+	}}
+	h := newAgentHarness(t, s)
+	if err := h.run(t, "inbox", "--follow", "--once"); err != nil {
+		t.Fatalf("follow: %v\n%s", err, h.errOut.String())
+	}
+	if opens.Load() != 2 || !strings.Contains(h.out.String(), "commented on #42") {
+		t.Errorf("stream opened %d times, stdout %q, want a renewal after the refusal and then the wake event", opens.Load(), h.out.String())
+	}
+}
+
 // With nobody signed in, a harness chat stops before sending anything; it
 // never falls back to acting as a person.
 func TestHarnessChatWithoutALoginSendsNothing(t *testing.T) {

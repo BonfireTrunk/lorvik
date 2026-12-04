@@ -123,6 +123,12 @@ func TestChatNameSources(t *testing.T) {
 			want:   chatName{Off: true},
 		},
 		{
+			name:   "a number counts as off, not as a missing switch",
+			env:    map[string]string{envSessionName: "mine"},
+			config: "session_names = 0\n",
+			want:   chatName{Off: true},
+		},
+		{
 			name:   "a config that does not parse counts as off",
 			env:    map[string]string{envSessionName: "mine"},
 			config: "session_names\n",
@@ -174,6 +180,7 @@ func TestTheChatsNameGoesOutWithEveryRequest(t *testing.T) {
 	}{
 		{name: "sent percent-encoded", token: "tok", want: url.PathEscape("Büro plan")},
 		{name: "not sent when names are off", token: "tok", config: "session_names = \"off\"\n"},
+		{name: "not sent when the switch is a number", token: "tok", config: "session_names = 0\n"},
 		// A cloned repo's .lorvik.toml can name a server the user never
 		// signed in to; it gets no token and no name.
 		{name: "not sent without a token"},
