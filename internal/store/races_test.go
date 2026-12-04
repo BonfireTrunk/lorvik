@@ -152,7 +152,7 @@ func TestAgentNamesAreUniqueAmongLiveAgents(t *testing.T) {
 		t.Errorf("reusing a revoked agent's name = %v, want it allowed", err)
 	}
 	var ve *domain.ValidationError
-	if err := agent("gone", domain.RecordPending); !errors.As(err, &ve) || ve.Field != "agents_name_key" {
+	if err := agent("gone", domain.RecordPending); !errors.As(err, &ve) || ve.Constraint != "agents_name_key" {
 		t.Errorf("a second live agent of that name = %v, want the agents_name_key refusal", err)
 	}
 }

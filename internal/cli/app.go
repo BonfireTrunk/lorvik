@@ -168,6 +168,9 @@ func (a *app) anonClient() (*client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseClearText(s.APIURL); err != nil {
+		return nil, err
+	}
 	c, err := client.New(s.APIURL, "")
 	if err != nil {
 		return nil, err

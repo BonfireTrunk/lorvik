@@ -639,7 +639,7 @@ func (a *app) flushOutbox(c *client.Client, slug string) {
 		err = a.drain(ctx, c, o, slug, eligible, func(out sendOutcome) {
 			if out.refusal != nil {
 				told[out.entry.ID] = true
-				fmt.Fprintf(a.errOut(), "lorvik: queued %s was refused: %s; see lorvik sync --list\n", out.entry.what(), out.refusal.Message)
+				fmt.Fprintf(a.errOut(), "lorvik: queued %s was refused: %s; see lorvik sync --list\n", out.entry.what(), cmdutil.Clean(out.refusal.Message))
 				return
 			}
 			fmt.Fprintf(a.errOut(), "lorvik: sent queued %s\n", sentWhat(out))

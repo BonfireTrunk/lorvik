@@ -355,7 +355,7 @@ func (s *Service) CreateAgent(ctx context.Context, in apitypes.CreateAgent) (api
 			return err
 		}
 		agent, err = tx.CreateAgent(ctx, agent)
-		if ve, ok := errors.AsType[*domain.ValidationError](err); ok && ve.Field == "agents_name_key" {
+		if ve, ok := errors.AsType[*domain.ValidationError](err); ok && ve.Constraint == "agents_name_key" {
 			// A registration of the same name committed after the check above.
 			return fmt.Errorf("agent %q: %w", in.Name, errExists)
 		}
@@ -665,7 +665,7 @@ func (s *Service) RestoreAgent(ctx context.Context, id domain.ID) (apitypes.Agen
 			agent.Status = domain.RecordPending
 		}
 		agent, err = tx.UpdateAgent(ctx, agent)
-		if ve, ok := errors.AsType[*domain.ValidationError](err); ok && ve.Field == "agents_name_key" {
+		if ve, ok := errors.AsType[*domain.ValidationError](err); ok && ve.Constraint == "agents_name_key" {
 			// A registration of the same name committed after the check above.
 			return taken
 		}

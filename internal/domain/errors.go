@@ -23,6 +23,10 @@ var (
 type ValidationError struct {
 	Field string
 	Msg   string
+	// Constraint names the database constraint a unique violation hit, for
+	// callers that tell a lost race from a bad value. It is never sent to
+	// clients: Field is what they see.
+	Constraint string
 }
 
 func (e *ValidationError) Error() string {
