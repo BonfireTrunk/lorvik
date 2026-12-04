@@ -199,8 +199,11 @@ type ProjectStore interface {
 	// LockProject takes the project's row lock until the transaction ends and
 	// returns the project as committed now.
 	LockProject(ctx context.Context, id domain.ID) (domain.Project, error)
-	// CountOpenQuestionsBy counts the open questions the actor asked.
-	CountOpenQuestionsBy(ctx context.Context, projectID domain.ID, actor domain.ActorRef) (int, error)
+	// CountOpenQuestions counts the open questions of the projects together.
+	CountOpenQuestions(ctx context.Context, projectIDs []domain.ID) (int, error)
+	// CountOpenQuestionsBy counts the open questions the actor asked in the
+	// projects together.
+	CountOpenQuestionsBy(ctx context.Context, projectIDs []domain.ID, actor domain.ActorRef) (int, error)
 }
 
 // CardStore manages cards, claims, links, comments and read marks.

@@ -104,7 +104,7 @@ No `decision.*` events exist. `card.created` carries `kind`, `status`, `priority
 - The holder releases from any session. A human with triage (reviewer or above) may force-release anyone's lock; agents never may. A lapsed lock answers 404 on renew and release: the next acquire or the sweeper settles it.
 - Every actor sees every live lock: `GET /locks`, the `locks` field of the inbox, and the CLI (`lorvik locks`, `lorvik status`, `lorvik inbox`). `next` withholds a ready card whose lane equals a live lock name and reports it in `busy_lanes`, so a card whose lane is `test-env` is not offered while the gate runs there.
 - `lorvik lock run <name> -m "<purpose>" -- <command>` holds the lock for the life of a command: it acquires, renews at half the lease, kills the command's process group if a renewal fails, releases on exit and exits with the command's code. Expiry proves that renewal stopped, not that the process stopped; the wrapper's kill on renewal failure covers the common case and the residual risk is accepted.
-- Events, org-wide with subject type `lock`: `lock.acquired`, `lock.released` (with `forced` and the former holder when forced), `lock.expired` (actor = the former holder, so it reaches their inbox), written on takeover and by the sweeper.
+- Events, org-wide with subject type `lock`: `lock.acquired`, `lock.released` (with `forced` and the former holder when forced), `lock.expired` (actor = the former holder, in `domain.UnpromptedSession`, so it reaches their inbox even when their request carried no session label), written on takeover and by the sweeper.
 
 ### 2.10 Relayed answers
 

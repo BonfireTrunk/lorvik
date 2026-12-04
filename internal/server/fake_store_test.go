@@ -27,6 +27,8 @@ type fakeStore struct {
 	mu sync.Mutex
 	// lockLog is the card ids LockCard was asked for, in order.
 	lockLog []domain.ID
+	// countCardsCalls is how often CountCards ran.
+	countCardsCalls int
 
 	orgs       map[domain.ID]*domain.Org
 	users      map[domain.ID]*domain.User
@@ -870,6 +872,7 @@ func (f *fakeStore) UpdateProject(_ context.Context, p domain.Project) (domain.P
 func (f *fakeStore) CountCards(_ context.Context, projectID domain.ID) (query.CardCounts, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.countCardsCalls++
 	out := query.CardCounts{ByStatus: map[domain.Status]int{}}
 	for _, c := range f.cards {
 		if c.ProjectID != projectID {
@@ -887,12 +890,24 @@ func (f *fakeStore) LockProject(ctx context.Context, id domain.ID) (domain.Proje
 	return f.GetProject(ctx, id)
 }
 
-func (f *fakeStore) CountOpenQuestionsBy(_ context.Context, projectID domain.ID, actor domain.ActorRef) (int, error) {
+func (f *fakeStore) CountOpenQuestions(_ context.Context, projectIDs []domain.ID) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n := 0
 	for _, c := range f.cards {
-		if c.ProjectID == projectID && c.Kind == domain.KindQuestion && c.Status.Open() && c.CreatedBy == actor {
+		if slices.Contains(projectIDs, c.ProjectID) && c.Kind == domain.KindQuestion && c.Status.Open() {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (f *fakeStore) CountOpenQuestionsBy(_ context.Context, projectIDs []domain.ID, actor domain.ActorRef) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, c := range f.cards {
+		if slices.Contains(projectIDs, c.ProjectID) && c.Kind == domain.KindQuestion && c.Status.Open() && c.CreatedBy == actor {
 			n++
 		}
 	}

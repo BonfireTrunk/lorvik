@@ -72,18 +72,25 @@ func (s *Service) GetCardPage(ctx context.Context, slug string, number int64) (a
 	if err != nil {
 		return apitypes.HTMLPage{}, err
 	}
-	_, _, c, err := s.loadCard(ctx, s.store, p, slug, number)
-	if err != nil {
-		return apitypes.HTMLPage{}, err
-	}
-	html, err := s.store.GetCardPage(ctx, c.ID)
-	if errors.Is(err, domain.ErrNotFound) {
-		return apitypes.HTMLPage{}, fmt.Errorf("card #%d has no page: %w", c.Number, domain.ErrNotFound)
-	}
-	if err != nil {
-		return apitypes.HTMLPage{}, fmt.Errorf("load page of card #%d: %w", c.Number, err)
-	}
-	return apitypes.HTMLPage{HTML: html, Bytes: len(html), Version: c.Version}, nil
+	var out apitypes.HTMLPage
+	// The version and the page come from one snapshot, so the version names
+	// the page it is sent with even when an edit commits between the reads.
+	err = s.store.WithSnapshot(ctx, func(st Store) error {
+		_, _, c, lerr := s.loadCard(ctx, st, p, slug, number)
+		if lerr != nil {
+			return lerr
+		}
+		html, lerr := st.GetCardPage(ctx, c.ID)
+		if errors.Is(lerr, domain.ErrNotFound) {
+			return fmt.Errorf("card #%d has no page: %w", c.Number, domain.ErrNotFound)
+		}
+		if lerr != nil {
+			return fmt.Errorf("load page of card #%d: %w", c.Number, lerr)
+		}
+		out = apitypes.HTMLPage{HTML: html, Bytes: len(html), Version: c.Version}
+		return nil
+	})
+	return out, err
 }
 
 // GetNotePage returns the note's HTML page, or a 404 when it has none.
@@ -92,16 +99,21 @@ func (s *Service) GetNotePage(ctx context.Context, projectSlug, key string) (api
 	if err != nil {
 		return apitypes.HTMLPage{}, err
 	}
-	_, n, err := s.loadNote(ctx, s.store, p, projectSlug, key)
-	if err != nil {
-		return apitypes.HTMLPage{}, err
-	}
-	html, err := s.store.GetNotePage(ctx, n.ID)
-	if errors.Is(err, domain.ErrNotFound) {
-		return apitypes.HTMLPage{}, fmt.Errorf("note %q has no page: %w", n.Slug, domain.ErrNotFound)
-	}
-	if err != nil {
-		return apitypes.HTMLPage{}, fmt.Errorf("load page of note %q: %w", n.Slug, err)
-	}
-	return apitypes.HTMLPage{HTML: html, Bytes: len(html), Version: n.Version}, nil
+	var out apitypes.HTMLPage
+	err = s.store.WithSnapshot(ctx, func(st Store) error {
+		_, n, lerr := s.loadNote(ctx, st, p, projectSlug, key)
+		if lerr != nil {
+			return lerr
+		}
+		html, lerr := st.GetNotePage(ctx, n.ID)
+		if errors.Is(lerr, domain.ErrNotFound) {
+			return fmt.Errorf("note %q has no page: %w", n.Slug, domain.ErrNotFound)
+		}
+		if lerr != nil {
+			return fmt.Errorf("load page of note %q: %w", n.Slug, lerr)
+		}
+		out = apitypes.HTMLPage{HTML: html, Bytes: len(html), Version: n.Version}
+		return nil
+	})
+	return out, err
 }

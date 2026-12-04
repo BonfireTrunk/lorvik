@@ -42,16 +42,16 @@ func (q *Queries) CountCardsByStatus(ctx context.Context, projectID int64) ([]Co
 
 const countOpenQuestions = `-- name: CountOpenQuestions :one
 SELECT count(*)::bigint FROM cards
-WHERE project_id = $1 AND kind = $2 AND status >= 0
+WHERE project_id = ANY($1::bigint[]) AND kind = $2 AND status >= 0
 `
 
 type CountOpenQuestionsParams struct {
-	ProjectID    int64 `db:"project_id"`
-	QuestionKind int16 `db:"question_kind"`
+	ProjectIds   []int64 `db:"project_ids"`
+	QuestionKind int16   `db:"question_kind"`
 }
 
 func (q *Queries) CountOpenQuestions(ctx context.Context, arg CountOpenQuestionsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, countOpenQuestions, arg.ProjectID, arg.QuestionKind)
+	row := q.db.QueryRow(ctx, countOpenQuestions, arg.ProjectIds, arg.QuestionKind)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -59,20 +59,20 @@ func (q *Queries) CountOpenQuestions(ctx context.Context, arg CountOpenQuestions
 
 const countOpenQuestionsBy = `-- name: CountOpenQuestionsBy :one
 SELECT count(*)::bigint FROM cards
-WHERE project_id = $1 AND kind = $2 AND status >= 0
+WHERE project_id = ANY($1::bigint[]) AND kind = $2 AND status >= 0
   AND created_by_kind = $3 AND created_by_id = $4
 `
 
 type CountOpenQuestionsByParams struct {
-	ProjectID     int64 `db:"project_id"`
-	QuestionKind  int16 `db:"question_kind"`
-	CreatedByKind int16 `db:"created_by_kind"`
-	CreatedByID   int64 `db:"created_by_id"`
+	ProjectIds    []int64 `db:"project_ids"`
+	QuestionKind  int16   `db:"question_kind"`
+	CreatedByKind int16   `db:"created_by_kind"`
+	CreatedByID   int64   `db:"created_by_id"`
 }
 
 func (q *Queries) CountOpenQuestionsBy(ctx context.Context, arg CountOpenQuestionsByParams) (int64, error) {
 	row := q.db.QueryRow(ctx, countOpenQuestionsBy,
-		arg.ProjectID,
+		arg.ProjectIds,
 		arg.QuestionKind,
 		arg.CreatedByKind,
 		arg.CreatedByID,

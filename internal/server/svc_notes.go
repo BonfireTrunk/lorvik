@@ -95,9 +95,28 @@ func (s *Service) ListNotes(ctx context.Context, in apitypes.ListNotesParams) (a
 	if f.ProjectIDs, err = s.projectScope(ctx, p, in.Project); err != nil {
 		return apitypes.NoteList{}, err
 	}
-	ns, remaining, err := s.store.ListNotes(ctx, p.OrgID, f)
+	var (
+		ns        []domain.Note
+		remaining int
+		ranked    apitypes.Page
+	)
+	err = s.rankedList(ctx, in.Query != "", func(st Store) error {
+		var lerr error
+		if ns, remaining, lerr = st.ListNotes(ctx, p.OrgID, f); lerr != nil {
+			return fmt.Errorf("list notes: %w", lerr)
+		}
+		if in.Query == "" {
+			return nil
+		}
+		var edge *cursor
+		if len(ns) > 0 {
+			edge = &cursor{ID: int64(ns[len(ns)-1].ID)}
+		}
+		ranked, lerr = s.rankedPage(ctx, st, noteList, domain.SubjectNote, in.Query, edge, remaining)
+		return lerr
+	})
 	if err != nil {
-		return apitypes.NoteList{}, fmt.Errorf("list notes: %w", err)
+		return apitypes.NoteList{}, err
 	}
 	lk := s.lookup(s.store, p)
 	items := make([]apitypes.NoteBrief, 0, len(ns))
@@ -110,13 +129,7 @@ func (s *Service) ListNotes(ctx context.Context, in apitypes.ListNotesParams) (a
 	}
 	out := apitypes.NoteList{Items: items, Page: page(noteList, ns, noteKey, remaining)}
 	if in.Query != "" {
-		var edge *cursor
-		if len(ns) > 0 {
-			edge = &cursor{ID: int64(ns[len(ns)-1].ID)}
-		}
-		if out.Page, err = s.rankedPage(ctx, noteList, domain.SubjectNote, in.Query, edge, remaining); err != nil {
-			return apitypes.NoteList{}, err
-		}
+		out.Page = ranked
 	}
 	return out, nil
 }
@@ -133,16 +146,19 @@ func (s *Service) noteProject(ctx context.Context, st Store, p Principal, slug s
 // loadNote resolves a note by slug within a project, or by id from anywhere
 // the caller may see.
 func (s *Service) loadNote(ctx context.Context, st Store, p Principal, projectSlug, key string) (access, domain.Note, error) {
-	if id, err := domain.ParseID(key); err == nil && id.Time().Year() >= 2026 {
+	if id, err := domain.ParseID(key); err == nil && id.Plausible() {
 		n, err := st.GetNote(ctx, id)
-		if err != nil || n.OrgID != p.OrgID {
+		if err == nil && n.OrgID == p.OrgID {
+			a, err := s.accessByID(ctx, st, p, n.ProjectID)
+			if err != nil {
+				return access{}, domain.Note{}, err
+			}
+			return a, n, nil
+		}
+		// A number that is no note's id may still be a slug.
+		if projectSlug == "" {
 			return access{}, domain.Note{}, fmt.Errorf("note %s: %w", key, domain.ErrNotFound)
 		}
-		a, err := s.accessByID(ctx, st, p, n.ProjectID)
-		if err != nil {
-			return access{}, domain.Note{}, err
-		}
-		return a, n, nil
 	}
 	proj, a, err := s.noteProject(ctx, st, p, projectSlug)
 	if err != nil {
@@ -193,6 +209,16 @@ func (s *Service) UpdateNote(ctx context.Context, projectSlug, key string, in ap
 		}
 		if verr := versionCheck(n.Version, in.Version, fmt.Sprintf("note %q", n.Slug)); verr != nil {
 			return verr
+		}
+		if in.Page != nil && in.Title == nil && in.Body == nil && (in.Status == nil || *in.Status == "") {
+			old, perr := s.currentNotePage(ctx, tx, n)
+			if perr != nil {
+				return perr
+			}
+			if old == *in.Page {
+				out = n
+				return nil
+			}
 		}
 		if in.Title != nil {
 			n.Title = strings.TrimSpace(*in.Title)

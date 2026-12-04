@@ -448,3 +448,25 @@ func TestAPersonIsToldTheirClaimRanOut(t *testing.T) {
 		}
 	}
 }
+
+func TestTheInboxCountsOpenQuestionsAcrossProjectsWithoutCountingEveryCard(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.newCard(userSecret, apitypes.CreateCard{Kind: "question", Title: "in the project"})
+	call[apitypes.Card](e, userSecret, http.MethodPost, "/projects/global/cards", apitypes.CreateCard{Kind: "question", Title: "in global"}, http.StatusCreated)
+	e.fs.mu.Lock()
+	before := e.fs.countCardsCalls
+	e.fs.mu.Unlock()
+
+	in := inboxAs(t, e, userSecret, "", "")
+
+	e.fs.mu.Lock()
+	calls := e.fs.countCardsCalls - before
+	e.fs.mu.Unlock()
+	if in.OpenQuestions != 2 {
+		t.Errorf("open questions = %d, want 2", in.OpenQuestions)
+	}
+	if calls != 0 {
+		t.Errorf("the inbox counted every card of %d projects; it needs only the open questions", calls)
+	}
+}

@@ -507,7 +507,7 @@ func (s *Service) cardFilters(ctx context.Context, p Principal, f *query.CardFil
 func (s *Service) ListCards(ctx context.Context, slug string, in CardFilterQuery, sortName string, desc bool) (apitypes.CardList, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
-		return apitypes.CardList{}, fmt.Errorf("list cards: %w", err)
+		return apitypes.CardList{}, err
 	}
 	proj, _, err := s.project(ctx, s.store, p, slug)
 	if err != nil {
@@ -535,7 +535,22 @@ func (s *Service) ListCards(ctx context.Context, slug string, in CardFilterQuery
 	if err := s.cardFilters(ctx, p, &f, in, &proj); err != nil {
 		return apitypes.CardList{}, err
 	}
-	cards, remaining, err := s.store.ListCards(ctx, proj.ID, f)
+	var (
+		cards     []domain.Card
+		remaining int
+		ranked    apitypes.Page
+	)
+	err = s.rankedList(ctx, in.Query != "", func(st Store) error {
+		var lerr error
+		if cards, remaining, lerr = st.ListCards(ctx, proj.ID, f); lerr != nil {
+			return fmt.Errorf("list cards: %w", lerr)
+		}
+		if in.Query == "" {
+			return nil
+		}
+		ranked, lerr = s.rankedPage(ctx, st, cardList, domain.SubjectCard, in.Query, rankedCardEdge(cards), remaining)
+		return lerr
+	})
 	if err != nil {
 		return apitypes.CardList{}, err
 	}
@@ -545,9 +560,7 @@ func (s *Service) ListCards(ctx context.Context, slug string, in CardFilterQuery
 	}
 	out := apitypes.CardList{Items: items, Page: page(cardList, cards, cardKeyFor(sortName, desc), remaining)}
 	if in.Query != "" {
-		if out.Page, err = s.rankedPage(ctx, cardList, domain.SubjectCard, in.Query, rankedCardEdge(cards), remaining); err != nil {
-			return apitypes.CardList{}, err
-		}
+		out.Page = ranked
 	}
 	return out, nil
 }
@@ -566,7 +579,7 @@ func (s *Service) ListAllCards(ctx context.Context, project string, in CardFilte
 	}
 	cur, err := decodeCursor(allCardList, in.Cursor)
 	if err != nil {
-		return apitypes.CardList{}, fmt.Errorf("list cards: %w", err)
+		return apitypes.CardList{}, err
 	}
 	if !cur.forSort(orderOf(in.Query, ""), false) {
 		return apitypes.CardList{}, badCursor()
@@ -594,7 +607,22 @@ func (s *Service) ListAllCards(ctx context.Context, project string, in CardFilte
 	if err := s.cardFilters(ctx, p, &f, in, single); err != nil {
 		return apitypes.CardList{}, err
 	}
-	cards, remaining, err := s.store.ListCardsIn(ctx, ids, f)
+	var (
+		cards     []domain.Card
+		remaining int
+		ranked    apitypes.Page
+	)
+	err = s.rankedList(ctx, in.Query != "", func(st Store) error {
+		var lerr error
+		if cards, remaining, lerr = st.ListCardsIn(ctx, ids, f); lerr != nil {
+			return fmt.Errorf("list cards: %w", lerr)
+		}
+		if in.Query == "" {
+			return nil
+		}
+		ranked, lerr = s.rankedPage(ctx, st, allCardList, domain.SubjectCard, in.Query, rankedCardEdge(cards), remaining)
+		return lerr
+	})
 	if err != nil {
 		return apitypes.CardList{}, err
 	}
@@ -610,9 +638,7 @@ func (s *Service) ListAllCards(ctx context.Context, project string, in CardFilte
 	}
 	out := apitypes.CardList{Items: items, Page: page(allCardList, cards, func(c domain.Card) cursor { return idKey(c.ID) }, remaining)}
 	if in.Query != "" {
-		if out.Page, err = s.rankedPage(ctx, allCardList, domain.SubjectCard, in.Query, rankedCardEdge(cards), remaining); err != nil {
-			return apitypes.CardList{}, err
-		}
+		out.Page = ranked
 	}
 	return out, nil
 }
@@ -931,6 +957,12 @@ func (s *Service) UpdateCard(ctx context.Context, slug string, number int64, in 
 		if verr := versionCheck(c.Version, in.Version, fmt.Sprintf("card #%d", c.Number)); verr != nil {
 			return verr
 		}
+		if same, serr := s.pageOnlyUnchanged(ctx, tx, c, in); serr != nil {
+			return serr
+		} else if same {
+			out = c
+			return nil
+		}
 		prev := c
 		changed, aerr := s.applyCardEdit(ctx, tx, p, proj, &c, in)
 		if aerr != nil {
@@ -985,6 +1017,19 @@ func (s *Service) UpdateCard(ctx context.Context, slug string, number int64, in 
 		return apitypes.Card{}, err
 	}
 	return s.lookup(s.store, p).card(ctx, out)
+}
+
+// pageOnlyUnchanged reports whether the edit supplies only the page the card
+// already has: it changes nothing, so it writes nothing.
+func (s *Service) pageOnlyUnchanged(ctx context.Context, tx Store, c domain.Card, in apitypes.UpdateCard) (bool, error) {
+	if in.Page == nil || in.Title != nil || in.Body != nil || !textOnly(in) {
+		return false, nil
+	}
+	old, err := currentCardPage(ctx, tx, c)
+	if err != nil {
+		return false, err
+	}
+	return old == *in.Page, nil
 }
 
 // applyCardEdit mutates c from the request and names the fields touched.

@@ -45,6 +45,11 @@ func (id ID) Time() time.Time {
 // Node returns the node id embedded in the id.
 func (id ID) Node() int { return int(int64(id)>>idCounterBits) & idNodeMax }
 
+// Plausible reports whether the number can be an id made by a generator: it
+// carries a timestamp past the epoch. A smaller number is not an id, though
+// Time() reads it as the epoch itself.
+func (id ID) Plausible() bool { return int64(id) >= idThreshold }
+
 // IsZero reports whether the id is unset.
 func (id ID) IsZero() bool { return id == 0 }
 

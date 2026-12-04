@@ -56,7 +56,7 @@ func TestARenewalDoesNotRestoreAClaimThatWasReleasedAndTaken(t *testing.T) {
 	})
 	h.settle(takeover)
 	close(g.release)
-	h.wait(renew)
+	_ = h.wait(renew) // renewing first or finding the claim gone are both fine
 	h.mustWait(takeover)
 
 	cl, err := testStore.GetClaim(t.Context(), h.card(task.Number).ID)
@@ -81,7 +81,7 @@ func TestAStoryDoesNotCloseWhileAnOpenCardIsAddedToIt(t *testing.T) {
 	})
 	h.settle(attach)
 	close(g.release)
-	h.wait(attach)
+	_ = h.wait(attach) // refused once the story closed, or applied before it
 	h.mustWait(closer)
 
 	s, c := h.card(story.Number), h.card(task.Number)

@@ -150,6 +150,9 @@ func TestExpiredLockIsTakenOverWithExpiredThenAcquiredEvents(t *testing.T) {
 	if evs[1].Actor != e.agent || evs[2].Actor != e.agent2 {
 		t.Errorf("actors = %v then %v, want expired for the old holder and acquired by the new", evs[1].Actor, evs[2].Actor)
 	}
+	if evs[1].Session != domain.UnpromptedSession {
+		t.Errorf("expired event session = %q, want %q so the former holder's inbox shows it", evs[1].Session, domain.UnpromptedSession)
+	}
 	if pl := eventPayload(t, evs[1]); pl["name"] != "gen" || pl["purpose"] != "old work" {
 		t.Errorf("expired payload = %v, want name and the old purpose", pl)
 	}
@@ -316,6 +319,9 @@ func TestSweeperDeletesExpiredLocksAndEmitsExpired(t *testing.T) {
 	last := evs[len(evs)-1]
 	if last.Type != domain.EventLockExpired || last.Actor != e.agent {
 		t.Fatalf("last event = %s by %v, want lock.expired by the former holder", last.Type, last.Actor)
+	}
+	if last.Session != domain.UnpromptedSession {
+		t.Errorf("last event session = %q, want %q so the former holder's inbox shows it", last.Session, domain.UnpromptedSession)
 	}
 	if pl := eventPayload(t, last); pl["name"] != "short" || pl["purpose"] != "s" || pl["holder"].(map[string]any)["id"] != e.agent.ID.String() {
 		t.Errorf("payload = %v, want name, holder and purpose", pl)
