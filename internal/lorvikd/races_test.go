@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -48,13 +47,14 @@ func run(m *testing.M) int {
 	if url == "" {
 		url, explicit = defaultTestDatabaseURL, false
 	}
-	// PGAPPNAME reaches the connection whether the setting is a URL or a
-	// keyword string.
-	os.Setenv("PGAPPNAME", appName)
-	url = withPoolSize(url, 16)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	st, err := store.Open(ctx, url)
+	// The name and the pool size are set on the parsed configuration, so they
+	// hold whatever the URL or keyword string says.
+	st, err := store.OpenWith(ctx, url, func(c *pgxpool.Config) {
+		c.ConnConfig.RuntimeParams["application_name"] = appName
+		c.MaxConns = max(c.MaxConns, 16)
+	})
 	if err != nil {
 		if explicit {
 			fmt.Fprintf(os.Stderr, "open LORVIK_TEST_DATABASE_URL: %v\n", err)
@@ -68,8 +68,14 @@ func run(m *testing.M) int {
 		fmt.Fprintf(os.Stderr, "migrate test database: %v\n", err)
 		return 1
 	}
-	os.Setenv("PGAPPNAME", appName+"_probe")
-	if probe, err = pgxpool.New(ctx, url); err != nil {
+	pcfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "parse probe config: %v\n", err)
+		return 1
+	}
+	pcfg.ConnConfig.RuntimeParams["application_name"] = appName + "_probe"
+	pcfg.MaxConns = max(pcfg.MaxConns, 2)
+	if probe, err = pgxpool.NewWithConfig(ctx, pcfg); err != nil {
 		fmt.Fprintf(os.Stderr, "open probe: %v\n", err)
 		return 1
 	}
@@ -80,23 +86,6 @@ func run(m *testing.M) int {
 	}
 	testStore = st
 	return m.Run()
-}
-
-// withPoolSize sets the pool's size unless the setting already does, for a URL
-// and for a keyword string alike.
-func withPoolSize(url string, n int) string {
-	if strings.Contains(url, "pool_max_conns") {
-		return url
-	}
-	param := fmt.Sprintf("pool_max_conns=%d", n)
-	switch {
-	case !strings.Contains(url, "://"):
-		return url + " " + param
-	case strings.Contains(url, "?"):
-		return url + "&" + param
-	default:
-		return url + "?" + param
-	}
 }
 
 // gate stops the first transaction that reaches a hook point until released.
@@ -212,6 +201,11 @@ func (s hookStore) CreateCard(ctx context.Context, c domain.Card) (domain.Card, 
 func (s hookStore) GetNotePage(ctx context.Context, id domain.ID) (string, error) {
 	s.h.pause("GetNotePage.before")
 	return s.Store.GetNotePage(ctx, id)
+}
+
+func (s hookStore) UpdateUser(ctx context.Context, u domain.User) (domain.User, error) {
+	s.h.pause("UpdateUser.before")
+	return s.Store.UpdateUser(ctx, u)
 }
 
 func (s hookStore) GetCardPage(ctx context.Context, id domain.ID) (string, error) {

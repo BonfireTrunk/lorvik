@@ -100,7 +100,7 @@ func (s *Service) loadCardMoving(ctx context.Context, tx Store, p Principal, slu
 		return domain.Project{}, access{}, domain.Card{}, nil, err
 	}
 	if !sameParent(c.ParentID, cl.ParentID) {
-		return domain.Project{}, access{}, domain.Card{}, nil, domain.ErrRowsMoved
+		return domain.Project{}, access{}, domain.Card{}, nil, rowsMoved(cl)
 	}
 	if dest == nil {
 		return proj, a, cl, nil, nil
@@ -127,6 +127,12 @@ func (s *Service) loadCardAlone(ctx context.Context, tx Store, p Principal, slug
 func lockedCard(ctx context.Context, tx Store, id domain.ID) (domain.Card, error) {
 	locked, err := lockCards(ctx, tx, id)
 	return locked[id], err
+}
+
+// rowsMoved is domain.ErrRowsMoved for the locked card c, carrying c's version
+// so that the conflict after the last attempt names the version to retry with.
+func rowsMoved(c domain.Card) error {
+	return versionConflictOf(fmt.Errorf("%w: card #%d moved to another story", domain.ErrRowsMoved, c.Number), c.Version)
 }
 
 func sameParent(a, b *domain.ID) bool {

@@ -491,18 +491,16 @@ func (s *Service) storyFollows(ctx context.Context, tx Store, p Principal, child
 	if err != nil {
 		return fmt.Errorf("load story of #%d: %w", child.Number, err)
 	}
-	if story.Status == domain.StatusBacklog || story.Status == domain.StatusReady {
-		// A story that an open card blocks does not start because a child did.
-		blockers, berr := tx.ListBlockers(ctx, story.ID)
-		if berr != nil {
-			return fmt.Errorf("list blockers of #%d: %w", story.Number, berr)
-		}
-		if len(blockers) > 0 {
-			return nil
-		}
-	}
 	from := story.Status
 	if !story.WorkBegan(s.now()) {
+		return nil
+	}
+	// A story that an open card blocks does not start because a child did.
+	blockers, berr := tx.ListBlockers(ctx, story.ID)
+	if berr != nil {
+		return fmt.Errorf("list blockers of #%d: %w", story.Number, berr)
+	}
+	if len(blockers) > 0 {
 		return nil
 	}
 	updated, err := updateCard(ctx, tx, story, story.Version)
@@ -1366,6 +1364,13 @@ func (s *Service) linkTarget(ctx context.Context, tx Store, p Principal, proj do
 		if !slices.Contains(crossLinkable, kind) {
 			return domain.Card{}, domain.Project{}, access{}, invalidField("kind", "between projects, cards link as blocks, relates or applies")
 		}
+		if kind == domain.LinkBlocks {
+			// Adding the link parks the target and removing it can ready it, so
+			// both need write access there.
+			if err := ta.require(p, domain.PermCardWrite); err != nil {
+				return domain.Card{}, domain.Project{}, access{}, err
+			}
+		}
 	}
 	to, err := refCard(ctx, tx, target.ID, number, "to")
 	return to, target, ta, err
@@ -1404,10 +1409,6 @@ func (s *Service) LinkCards(ctx context.Context, slug string, number int64, in a
 		}
 		if target.ID == proj.ID {
 			ta = a
-		} else if kind == domain.LinkBlocks {
-			if err := ta.require(p, domain.PermCardWrite); err != nil {
-				return err
-			}
 		}
 		if kind == domain.LinkBlocks && !c.Status.Terminal() {
 			if to, rerr = lockedCard(ctx, tx, to.ID); rerr != nil {
@@ -1463,15 +1464,9 @@ func (s *Service) UnlinkCards(ctx context.Context, slug string, number int64, ki
 		if k == domain.LinkSupersedes {
 			return invalidField("kind", "a supersedes link is part of the decision's history and is not removed")
 		}
-		target, _, ta, rerr := s.linkTarget(ctx, tx, p, proj, k, project, to)
+		target, _, _, rerr := s.linkTarget(ctx, tx, p, proj, k, project, to)
 		if rerr != nil {
 			return rerr
-		}
-		if target.ProjectID != proj.ID && k == domain.LinkBlocks {
-			// Removing the link can ready the target, as adding it parks it.
-			if err := ta.require(p, domain.PermCardWrite); err != nil {
-				return err
-			}
 		}
 		if err := tx.RemoveCardLink(ctx, c.ID, target.ID, k); err != nil {
 			if errors.Is(err, domain.ErrNotFound) {

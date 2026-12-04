@@ -3,6 +3,7 @@
 package lorvikd
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
@@ -80,8 +81,16 @@ func TestTwoAcceptedSuccessorsOfOneDecisionAtTheSameMomentCannotBothStand(t *tes
 	close(g.release)
 	e1, e2 := h.wait(first), h.wait(second)
 
-	if (e1 == nil) == (e2 == nil) {
-		t.Errorf("results = %v and %v, want one success and one refusal", e1, e2)
+	// The first request holds the predecessor's lock, so the second is the
+	// one refused, and refused as a validation error on supersedes.
+	if e1 != nil {
+		t.Errorf("first request = %v, want it to succeed", e1)
+	}
+	if ve, ok := errors.AsType[*domain.ValidationError](e2); !ok || ve.Field != "supersedes" {
+		t.Errorf("second request = %v, want a validation error on supersedes", e2)
+	}
+	if got := h.card(old.Number); got.Status != domain.StatusDropped || got.DropReason != domain.DropSuperseded {
+		t.Errorf("predecessor = %s (%v), want dropped as superseded by the first successor", got.Status, got.DropReason)
 	}
 	done := 0
 	for n := int64(1); n <= 3; n++ {
@@ -111,34 +120,70 @@ func TestAnUnchangedNotePageDoesNotAcknowledgeAVersionThatNeverHeldIt(t *testing
 	}
 	close(g.release)
 
-	if err := h.wait(same); err == nil {
-		t.Error("the unchanged-page shortcut answered success for a version the note had left")
+	if err := h.wait(same); !errors.Is(err, domain.ErrVersionConflict) {
+		t.Errorf("unchanged-page shortcut = %v, want a version conflict: the note had left that version", err)
 	}
 }
 
 func TestBulkMarkingRepliesSeenKeepsACommentThatIsStillUncommitted(t *testing.T) {
 	h := newHarness(t)
-	task := h.create(h.alice, apitypes.CreateCard{Title: "t", Status: "ready"})
-	if err := h.svc.MarkCardSeen(h.as(h.bob), "main", task.Number); err != nil {
-		t.Fatal(err)
+	// Two cards whose comments come in the opposite order to their ids.
+	x := h.create(h.alice, apitypes.CreateCard{Title: "x", Status: "ready"})
+	y := h.create(h.alice, apitypes.CreateCard{Title: "y", Status: "ready"})
+	for _, n := range []int64{x.Number, y.Number} {
+		if err := h.svc.MarkCardSeen(h.as(h.bob), "main", n); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := h.svc.CreateComment(h.as(h.alice), "main", task.Number, "first", ""); err != nil {
-		t.Fatal(err)
+	comment := func(n int64, body string) error {
+		_, err := h.svc.CreateComment(h.as(h.alice), "main", n, body, "")
+		return err
+	}
+	for _, c := range []struct {
+		n    int64
+		body string
+	}{{x.Number, "x first"}, {y.Number, "y first"}} {
+		if err := comment(c.n, c.body); err != nil {
+			t.Fatal(err)
+		}
 	}
 	g := h.hooks.arm("AddComment.after")
-	comment := h.async(func() error {
-		_, err := h.svc.CreateComment(h.as(h.alice), "main", task.Number, "second", "")
-		return err
-	})
+	late := h.async(func() error { return comment(x.Number, "x second") })
 	h.reach(g)
 	if err := h.svc.MarkRepliesSeen(h.as(h.bob), "main"); err != nil {
 		t.Fatal(err)
 	}
 	close(g.release)
-	h.mustWait(comment)
+	h.mustWait(late)
 
 	replies, err := h.svc.ListReplies(h.as(h.bob), "main", "", 10)
 	if err != nil || len(replies.Items) != 1 {
-		t.Errorf("replies = %d, %v; want the card with the comment that landed after the mark", len(replies.Items), err)
+		t.Fatalf("replies = %d, %v; want only the card with the comment that landed after the mark", len(replies.Items), err)
+	}
+	if r := replies.Items[0]; r.Card.Number != x.Number || r.Unseen != 1 || r.Comment.Body != "x second" {
+		t.Errorf("reply = card #%d, %d unseen, %q; want #%d, 1 unseen, \"x second\": the earlier comments were marked seen", r.Card.Number, r.Unseen, r.Comment.Body, x.Number)
+	}
+}
+
+func TestTwoProfileEditsKeepBothFields(t *testing.T) {
+	h := newHarness(t)
+	g := h.hooks.arm("UpdateUser.before")
+	name := h.async(func() error {
+		_, err := h.svc.UpdateMe(h.as(h.alice), apitypes.UpdateUser{Name: new("Renamed")})
+		return err
+	})
+	h.reach(g)
+	email := h.async(func() error {
+		_, err := h.svc.UpdateMe(h.as(h.alice), apitypes.UpdateUser{Email: new("new@example.org")})
+		return err
+	})
+	h.settle(email)
+	close(g.release)
+	h.mustWait(name)
+	h.mustWait(email)
+
+	u, err := testStore.GetUser(t.Context(), h.alice.Actor.ID)
+	if err != nil || u.Name != "Renamed" || u.Email != "new@example.org" {
+		t.Errorf("user = %q %q, %v; want the new name and the new email", u.Name, u.Email, err)
 	}
 }

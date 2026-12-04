@@ -37,10 +37,18 @@ type Store struct {
 
 // Open connects to Postgres and verifies the connection.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
+	return OpenWith(ctx, databaseURL, nil)
+}
+
+// OpenWith is Open with a last say over the parsed pool configuration, which
+// tests use to name their connections and size their pool whatever the
+// connection string says.
+func OpenWith(ctx context.Context, databaseURL string, adjust func(*pgxpool.Config)) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
 	}
+
 	cfg.MaxConnLifetime = time.Hour
 	cfg.MaxConnLifetimeJitter = 5 * time.Minute
 	cfg.MaxConnIdleTime = 15 * time.Minute
@@ -55,6 +63,9 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 			Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},
 		})
 		return nil
+	}
+	if adjust != nil {
+		adjust(cfg)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -99,9 +110,17 @@ func (s *Store) WithTx(ctx context.Context, fn func(tx *Store) error) error {
 	if s.inTx {
 		return fn(s)
 	}
+	return retrying(ctx, func() error { return s.runTx(ctx, fn) })
+}
+
+// retrying runs once until it succeeds or fails for a reason other than a
+// deadlock or domain.ErrRowsMoved, at most txAttempts times. The last
+// failure is a version conflict. A context that ends during the pause
+// between two attempts is the error.
+func retrying(ctx context.Context, once func() error) error {
 	var err error
 	for attempt := 1; attempt <= txAttempts; attempt++ {
-		if err = s.runTx(ctx, fn); !retryable(err) {
+		if err = once(); !retryable(err) {
 			return err
 		}
 		if attempt < txAttempts {
@@ -111,7 +130,7 @@ func (s *Store) WithTx(ctx context.Context, fn func(tx *Store) error) error {
 			select {
 			case <-ctx.Done():
 				t.Stop()
-				return err
+				return ctx.Err()
 			case <-t.C:
 			}
 		}

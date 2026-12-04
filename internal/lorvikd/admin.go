@@ -171,27 +171,30 @@ func bootstrap(cmd *cobra.Command, st server.Store, ids *domain.IDGen, o bootstr
 		if len(orgs) > 0 {
 			return fmt.Errorf("org %q already exists; bootstrap only creates the first org", orgs[0].Name)
 		}
-		if u, err = tx.CreateUser(ctx, u); err != nil {
+		// u is the validated input of every attempt; a failed write returns
+		// the zero value, so the created user is kept apart from it.
+		created, err := tx.CreateUser(ctx, u)
+		if err != nil {
 			return fmt.Errorf("create user: %w", err)
 		}
 		if hash != nil {
-			id := domain.Identity{ID: ids.New(), UserID: u.ID, Provider: domain.ProviderPassword, ProviderID: domain.PasswordKey(o.Login),
+			id := domain.Identity{ID: ids.New(), UserID: created.ID, Provider: domain.ProviderPassword, ProviderID: domain.PasswordKey(o.Login),
 				Secret: hash, Login: o.Login, CreatedAt: now}
 			if _, err := tx.CreateIdentity(ctx, id); err != nil {
 				return fmt.Errorf("create password identity: %w", err)
 			}
 		}
-		org, _, err := server.NewOrg(ctx, tx, ids, o.OrgName, u.Ref(), now)
+		org, _, err := server.NewOrg(ctx, tx, ids, o.OrgName, created.Ref(), now)
 		if err != nil {
 			return err
 		}
-		t, sec := domain.NewToken(ids.New(), org.ID, u.Ref(), "bootstrap", domain.ScopeWrite, org.Settings.TokenTTLDefaultOrDefault(), now)
+		t, sec := domain.NewToken(ids.New(), org.ID, created.Ref(), "bootstrap", domain.ScopeWrite, org.Settings.TokenTTLDefaultOrDefault(), now)
 		if _, err := tx.CreateToken(ctx, t); err != nil {
 			return fmt.Errorf("create token: %w", err)
 		}
 		secret = sec
 		report = func() {
-			fmt.Fprintf(stderr, "created org %s (%s) and user %s (%s)\n", org.Name, org.ID, u.Login, u.ID)
+			fmt.Fprintf(stderr, "created org %s (%s) and user %s (%s)\n", org.Name, org.ID, created.Login, created.ID)
 			if hash != nil {
 				fmt.Fprintln(stderr, "password login enabled for the user when the server runs with LORVIK_AUTH_PASSWORD=true")
 			}

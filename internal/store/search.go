@@ -108,7 +108,7 @@ type searchRow struct {
 // capped at query.RemainingCap.
 func (s *Store) Search(ctx context.Context, orgID domain.ID, projectIDs []domain.ID, text string, limit int, after *query.SearchCursor) ([]query.SearchHit, int, error) {
 	const op = "search"
-	if strings.TrimSpace(text) == "" {
+	if query.SearchText(text) == "" {
 		return []query.SearchHit{}, 0, nil
 	}
 	if limit <= 0 {

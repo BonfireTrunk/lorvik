@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
@@ -60,5 +61,16 @@ func TestAnAnswerLocksTheQuestionBeforeTheCardsItBlocksInOrder(t *testing.T) {
 	want := append([]domain.ID{e.idOf(q.Number)}, blocked...)
 	if len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
 		t.Errorf("answer locked %v, want the question and then the cards it blocks by id: %v", got, want)
+	}
+}
+
+func TestAConflictAfterTheLastMoveNamesTheCardsVersion(t *testing.T) {
+	t.Parallel()
+	err := rowsMoved(domain.Card{Number: 7, Version: 12})
+	if !errors.Is(err, domain.ErrRowsMoved) || !errors.Is(err, domain.ErrVersionConflict) {
+		t.Fatalf("err = %v, want it to ask for a retry and to be a version conflict after the last one", err)
+	}
+	if p := toProblem(err); p.Status != http.StatusConflict || p.CurrentVersion != 12 {
+		t.Errorf("problem = %d with current version %d, want 409 and 12", p.Status, p.CurrentVersion)
 	}
 }

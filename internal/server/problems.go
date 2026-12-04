@@ -74,6 +74,12 @@ func versionConflict(current int64, msg string) error {
 	}
 }
 
+// versionConflictOf annotates err, which already is a version conflict, with
+// the current version.
+func versionConflictOf(err error, current int64) error {
+	return &annotatedError{err: err, hint: fmt.Sprintf("re-read the item and retry with version %d", current), version: current}
+}
+
 // newProblem builds a problem with a standard title for status.
 func newProblem(status int, detail, hint string) *problemError {
 	return &problemError{

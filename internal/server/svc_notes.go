@@ -69,7 +69,7 @@ const noteList = "notes"
 func (s *Service) ListNotes(ctx context.Context, in apitypes.ListNotesParams) (apitypes.NoteList, error) {
 	// A blank q is no query; it is decided here once, for the filter, the
 	// snapshot and the cursor alike.
-	in.Query = strings.TrimSpace(in.Query)
+	in.Query = query.SearchText(in.Query)
 	p, err := s.principal(ctx)
 	if err != nil {
 		return apitypes.NoteList{}, err
