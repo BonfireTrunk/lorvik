@@ -4,6 +4,7 @@ import ActorName from '../ActorName.vue'
 import KindBadge from '../KindBadge.vue'
 import AnswerForm from './AnswerForm.vue'
 import BehalfNote from './BehalfNote.vue'
+import CardBody from './CardBody.vue'
 import CardEditForm from './CardEditForm.vue'
 import CardComments from './CardComments.vue'
 import CardHistory from './CardHistory.vue'
@@ -14,7 +15,6 @@ import ForPersonClear from './ForPersonClear.vue'
 import EventRow from '../EventRow.vue'
 import LoadState from '../LoadState.vue'
 import NoteBody from '../NoteBody.vue'
-import PagedBody from '../PagedBody.vue'
 import RelayedAnswer from './RelayedAnswer.vue'
 import PriorityBadge from '../PriorityBadge.vue'
 import StatusBadge from '../StatusBadge.vue'
@@ -85,7 +85,6 @@ async function load(): Promise<void> {
   void loadStoryTitle()
 }
 
-const loadPage = () => api.cardPage(props.slug, num.value)
 
 // Best effort: without the title the breadcrumb still links to the story.
 async function loadStoryTitle(): Promise<void> {
@@ -247,12 +246,10 @@ watch(() => [props.slug, props.number], () => {
 
       <TransitionBar :card="card" @changed="load" />
 
-      <StoryBody v-if="isStory" :card="card" />
-
-      <PagedBody :page-bytes="card.page_bytes" :version="card.version" :has-text="!!card.body" :load="loadPage">
-        <h2 class="sr-only">Body</h2>
-        <NoteBody :text="card.body ?? ''" :project="slug" />
-      </PagedBody>
+      <StoryBody v-if="isStory" :card="card">
+        <CardBody v-if="card.page_bytes" :card="card" />
+      </StoryBody>
+      <CardBody v-if="!isStory || !card.page_bytes" :card="card" />
 
       <CardHistory :slug="slug" :number="card.number" :version="card.version" />
 

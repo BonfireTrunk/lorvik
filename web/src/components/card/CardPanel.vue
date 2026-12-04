@@ -55,7 +55,7 @@ function onLinkClick(e: MouseEvent): void {
 </script>
 
 <template>
-  <SidePanel labelledby="card-title" keymap="panel" @close="emit('close')" @keydown="onKeydown">
+  <SidePanel labelledby="card-title" keymap="panel" wide @close="emit('close')" @keydown="onKeydown">
     <template #leading>
       <button v-if="canBack" type="button" class="btn btn-quiet btn-icon" aria-label="Back" title="Back (Backspace)" aria-keyshortcuts="Backspace" @click="back">
         <IconArrowLeft />

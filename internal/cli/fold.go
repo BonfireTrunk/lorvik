@@ -60,7 +60,8 @@ func newFold(a *app) *cobra.Command {
 		Long: `Closed work is folded into the requirements documents (docs/requirements).
 
   lorvik fold             done cards with no parent and no fold mark, newest
-                          closed first, each ending (closed <ago>)
+                          closed first, each ending (closed <ago>); answered
+                          questions are left out
   lorvik fold N           the brief for story N: its children with their done
                           summaries and Done: comments, its decisions, and the
                           documents its lanes suggest. Read-only; the CLI
