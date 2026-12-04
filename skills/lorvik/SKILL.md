@@ -34,13 +34,14 @@ The repo decides, in its agent instructions (`AGENTS.md` or the like): the fast 
 5. Project policy: `lorvik status` shows `concurrency parallel` or `concurrency serial` on its visibility line; read it before any fan-out. Only a human changes it (`lorvik project set <slug> --concurrency parallel|serial`).
 6. `lorvik session`: prints this chat's label; when it says to pass `--session`, add it to every call in this chat. If it says `name none found`, run `lorvik session name "<name>"` whenever the human names or renames this chat; never make one up.
 7. No project binding: ask the human before `lorvik init`. A 403 or 404 on a project you expect means the agent is unbound: tell the human. Exit 5 `waiting for <owner> to allow ...`: tell the human; retry once allowed.
-8. `lorvik fold` lists done cards left unfolded; fold each with `lorvik fold N --into <the requirements document that describes it>` or `--no-contract-change`. None is left unfolded: an unfolded card reads as unfinished work.
+8. `lorvik fold` lists done cards left unfolded; fold each with `lorvik fold N --into <the requirements document that describes it>` or `--no-contract-change`. Leave none on that list: it reads as unfinished work.
 
 ## 2. Start a story
 
 1. The human hands over a piece of work or a new project: `lorvik add "<title>" --kind story -b "<as a ..., I want ..., so that ...; done when ...>" --lane <area> --ready`. The lane names the area and so the requirements document it folds into. The body keeps the request in the human's words (quoted or linked, enough to survive the loss of this chat), the outcome, the constraints, and what is out of scope; it holds no implementation plan. Write every card body as markdown: short paragraphs, a list for scope and files, and a closing **Done when:** line.
 2. Children with `--parent S`: tasks, questions (`lorvik ask ... --parent S`), decisions (`lorvik decide ... --parent S`). Two levels only.
 3. Existing children: `lorvik next` as usual. A one-line fix may be a standalone task; everything bigger is a story.
+4. A story that changes a screen, a flow or how parts fit together gets a page that shows it: `lorvik edit S --page-file page.html` (`reference/pages.md`). Update the page whenever the plan or the result changes. Anything else the human should look at (a design, a screenshot) also goes on its card as a page, never as a file path in chat.
 
 ## 3. Work a card
 
@@ -130,5 +131,5 @@ Other agents, from any vendor, work the same board at the same time. They cannot
 - Real sessions A to E: `reference/workflows.md`.
 - Waiting without polling, per harness: `reference/waiting.md`.
 - On duty for your owner: judging a question, the always-for-a-person list, the reason you give: `reference/delegate.md`.
-- An HTML page on a card or note, for a choice or design that text explains badly: when to write one, the sandbox rules and a starter: `reference/pages.md`.
+- An HTML page on a card or note, for a story's picture, a screenshot, a choice or a design: when to write one, the sandbox rules and a starter: `reference/pages.md`.
 - Optional hooks: `reference/hooks.md`. A prompt hook adds unread events when the human next writes to the chat; it does not wake an idle chat.

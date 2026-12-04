@@ -9,7 +9,7 @@ import { STATUS_ORDER, awaitsHuman, decisionWord, isClosed } from '../../lib/car
 import { canHumanIn } from '../../lib/roles'
 import type { Card, CardBrief, CardStatus } from '../../lib/types'
 
-// Progress, children and the fold of a story. Children are read with
+// Progress, children and the fold of a story; the slot, its picture, comes before them. Children are read with
 // ?parent=N so decisions and questions are included at every status.
 const props = defineProps<{ card: Card }>()
 
@@ -55,6 +55,8 @@ watch(() => [props.card.project, props.card.number, props.card.version], () => v
         </li>
       </ul>
     </section>
+
+    <slot />
 
     <section v-if="card.progress">
       <h2 class="h2">Progress</h2>
