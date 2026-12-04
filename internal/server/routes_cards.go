@@ -102,7 +102,7 @@ func (r *routes) registerCards() {
 		handle(r, func(ctx context.Context, in *listAllCardsIn) (apitypes.CardList, error) {
 			return r.svc.ListAllCards(ctx, in.Project, in.CardFilterQuery)
 		}))
-	huma.Register(r.api, operation("list-unfolded", http.MethodGet, "/projects/{slug}/unfolded", "cards", "Done cards with no parent and no fold mark, newest closed first", http.StatusOK),
+	huma.Register(r.api, operation("list-unfolded", http.MethodGet, "/projects/{slug}/unfolded", "cards", "Done cards with no parent and no fold mark, questions left out, newest closed first", http.StatusOK),
 		handle(r, func(ctx context.Context, in *struct {
 			SlugPath
 			Limit  int    `query:"limit" minimum:"1" maximum:"200" default:"20"`

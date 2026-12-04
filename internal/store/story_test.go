@@ -40,7 +40,7 @@ func TestFoldAndAcceptanceSurviveAnUpdateRoundTrip(t *testing.T) {
 	}
 }
 
-func TestListUnfoldedOrdersByClosedAtAndSkipsFoldedAndChildren(t *testing.T) {
+func TestListUnfoldedOrdersByClosedAtAndSkipsFoldedChildrenAndQuestions(t *testing.T) {
 	e := newEnv(t)
 	ctx := t.Context()
 	done := func(h int, mut func(*domain.Card)) domain.Card {
@@ -63,6 +63,7 @@ func TestListUnfoldedOrdersByClosedAtAndSkipsFoldedAndChildren(t *testing.T) {
 	}
 	story := e.card(t, func(c *domain.Card) { c.Kind = domain.KindStory; c.Status = domain.StatusBacklog })
 	done(5, func(c *domain.Card) { c.ParentID = &story.ID })
+	done(7, func(c *domain.Card) { c.Kind = domain.KindQuestion; c.Question = &domain.Question{} })
 	e.card(t, nil)
 	e.card(t, func(c *domain.Card) {
 		c.Status = domain.StatusDropped
