@@ -216,6 +216,10 @@ func (s *Service) endGrants(ctx context.Context, now time.Time) (int, error) {
 				return fmt.Errorf("load project of chat %s: %w", g.Session, err)
 			}
 			ended++
+			holder := Principal{Actor: agent.Ref(), Session: domain.UnpromptedSession, OrgID: proj.OrgID}
+			if err := s.releaseClaimsOfActors(ctx, tx, holder, agent.Ref()); err != nil {
+				return err
+			}
 			return s.emitSession(ctx, tx, agent.Ref(), domain.UnpromptedSession, proj.OrgID, &proj.ID, domain.EventAgentSessionRights, agentSubject(agent.ID),
 				payload(agent.Name, "project", proj.Slug, "session", g.Session, "rights", []string{}, "ended_at", *g.EndsAt))
 		})

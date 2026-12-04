@@ -174,6 +174,9 @@ func (s *Service) Inbox(ctx context.Context, projectSlug, chatSlug, cursor strin
 	}
 	now := s.now()
 	claims = slices.DeleteFunc(claims, func(cl domain.Claim) bool { return cl.Expired(now) })
+	if claims, err = s.readableClaims(ctx, p, claims); err != nil {
+		return apitypes.Inbox{}, err
+	}
 	scope, err := s.chatScope(ctx, p, chatSlug)
 	if err != nil {
 		return apitypes.Inbox{}, err

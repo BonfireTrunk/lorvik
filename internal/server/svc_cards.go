@@ -800,53 +800,66 @@ func (s *Service) resolveAssignee(ctx context.Context, st Store, p Principal, pr
 // user, or an active agent of the org whose owner could act too, with a role
 // there.
 func (s *Service) assignable(ctx context.Context, st Store, orgID domain.ID, ref domain.ActorRef, proj domain.Project) (bool, error) {
-	q := Principal{Actor: ref, OrgID: orgID}
+	_, ok, err := s.standingOf(ctx, st, orgID, ref, "", proj)
+	return ok, err
+}
+
+// standingOf is ref's access to proj as it stands now, acting in session (a
+// chat of an agent). It is false when ref may not act in the org at all: a
+// user who is not active or not a member, an agent that is not active or
+// whose owner cannot lend it anything, or one who has no role in the project.
+func (s *Service) standingOf(ctx context.Context, st Store, orgID domain.ID, ref domain.ActorRef, session string, proj domain.Project) (access, bool, error) {
+	q := Principal{Actor: ref, OrgID: orgID, Session: session}
 	switch ref.Kind {
 	case domain.ActorUser:
 		u, err := st.GetUser(ctx, ref.ID)
 		if errors.Is(err, domain.ErrNotFound) {
-			return false, nil
+			return access{}, false, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("load user: %w", err)
+			return access{}, false, fmt.Errorf("load user: %w", err)
 		}
 		if u.Status != domain.RecordActive {
-			return false, nil
+			return access{}, false, nil
 		}
 	case domain.ActorAgent:
 		a, err := st.GetAgent(ctx, ref.ID)
 		if errors.Is(err, domain.ErrNotFound) {
-			return false, nil
+			return access{}, false, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("load agent: %w", err)
+			return access{}, false, fmt.Errorf("load agent: %w", err)
 		}
 		if a.OrgID != orgID || a.Status != domain.RecordActive {
-			return false, nil
+			return access{}, false, nil
 		}
 		owner, role, gap, err := agentOwner(ctx, st, a)
 		if err != nil || gap != ownerActive {
-			return false, err
+			return access{}, false, err
 		}
 		q.Owner, q.OwnerOrgRole = owner, role
 	default:
-		return false, nil
+		return access{}, false, nil
 	}
 	m, ok, err := orgMember(ctx, st, orgID, ref)
 	if err != nil {
-		return false, err
+		return access{}, false, err
+	}
+	if !ok && ref.Kind == domain.ActorUser {
+		return access{}, false, nil
 	}
 	q.OrgRole, q.HasOrgRole = m.Role, ok
 	if q.IsAgent() {
 		q.OrgRole = min(q.OrgRole, q.OwnerOrgRole)
 		q.OrgRights = m.Rights & domain.RightsHeldBy(q.OwnerOrgRole)
 	}
-	if _, err := s.access(ctx, st, q, proj); errors.Is(err, domain.ErrNotFound) {
-		return false, nil
+	acc, err := s.access(ctx, st, q, proj)
+	if errors.Is(err, domain.ErrNotFound) {
+		return access{}, false, nil
 	} else if err != nil {
-		return false, err
+		return access{}, false, err
 	}
-	return true, nil
+	return acc, true, nil
 }
 
 // dropAssignments clears the assignee on the actor's open cards in projects

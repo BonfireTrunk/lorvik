@@ -475,6 +475,9 @@ func (s *Service) UnbindAgent(ctx context.Context, id domain.ID, slug string) er
 		if err := s.endSessionGrants(ctx, tx, p, agent, &proj.ID); err != nil {
 			return err
 		}
+		if err := s.releaseClaimsOfActors(ctx, tx, p, agent.Ref()); err != nil {
+			return err
+		}
 		return s.dropAssignments(ctx, tx, p, agent.Ref())
 	})
 }
@@ -600,6 +603,9 @@ func (s *Service) stopAgent(ctx context.Context, tx Store, p Principal, agent do
 		return domain.Agent{}, err
 	}
 	if err := s.endSessionGrants(ctx, tx, p, agent, nil); err != nil {
+		return domain.Agent{}, err
+	}
+	if err := s.releaseClaimsOfActors(ctx, tx, p, agent.Ref()); err != nil {
 		return domain.Agent{}, err
 	}
 	// Its waiting requests to join projects go too: a stopped agent can never be let in.

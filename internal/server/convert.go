@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -203,9 +204,32 @@ func toCardRevision(r domain.CardRevision) apitypes.CardRevision {
 }
 
 func toEvent(e domain.Event, project *string) apitypes.Event {
+	payload := e.Payload
+	if e.Type == domain.EventLockAcquired {
+		payload = withoutCard(payload)
+	}
 	return apitypes.Event{ID: e.ID.String(), Position: eventPosition(positionOf(e)), Type: e.Type.String(), Project: project, Actor: toActor(e.Actor),
 		Subject: apitypes.Subject{Type: e.Subject.Type.String(), ID: e.Subject.ID.String(), Number: e.Subject.Number},
-		Payload: e.Payload, CreatedAt: e.CreatedAt()}
+		Payload: payload, CreatedAt: e.CreatedAt()}
+}
+
+// withoutCard drops the card number an older lock.acquired event recorded: the
+// event is org-wide and names no project, so it cannot tell who may read the
+// number.
+func withoutCard(payload json.RawMessage) json.RawMessage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(payload, &m) != nil {
+		return payload
+	}
+	if _, ok := m["card"]; !ok {
+		return payload
+	}
+	delete(m, "card")
+	out, err := json.Marshal(m)
+	if err != nil {
+		return payload
+	}
+	return out
 }
 
 // lookup resolves ids to the slugs, numbers and claims the wire types use,
@@ -220,6 +244,8 @@ type lookup struct {
 	cards    map[domain.ID]int64
 	claims   map[domain.ID]*domain.Claim
 	names    map[seenSession]string
+	// readable says whether the viewer can read a project; nil reads all.
+	readable func(context.Context, domain.ID) (bool, error)
 }
 
 func newLookup(st Store, p Principal, now time.Time) *lookup {

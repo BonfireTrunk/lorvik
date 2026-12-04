@@ -539,6 +539,16 @@ func (s *Store) ListClaimsByActor(ctx context.Context, orgID domain.ID, a domain
 	return mapRows(rows, claimFromRow), nil
 }
 
+// ListClaimsByProject returns the claim rows on the project's cards, expired
+// ones included until the sweeper deletes them.
+func (s *Store) ListClaimsByProject(ctx context.Context, projectID domain.ID) ([]domain.Claim, error) {
+	rows, err := s.q.ListClaimsByProject(ctx, int64(projectID))
+	if err != nil {
+		return nil, wrap("list claims by project", err)
+	}
+	return mapRows(rows, claimFromRow), nil
+}
+
 // RenewClaims extends the caller's live claims that are inside the second
 // half of their lease and returns the renewed rows. An agent's claims are
 // renewed only from the session that took them.

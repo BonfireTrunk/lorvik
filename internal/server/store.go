@@ -104,6 +104,9 @@ type ActorStore interface {
 	// ListOpenMembershipsForActor adds the pending rows: invitations and
 	// requests to join.
 	ListOpenMembershipsForActor(ctx context.Context, actor domain.ActorRef) ([]domain.Membership, error)
+	// WithdrawInvitations removes the pending invitations the user sent in the
+	// org for a role above max (0 withdraws all of them).
+	WithdrawInvitations(ctx context.Context, orgID, user domain.ID, max domain.Role, now time.Time) error
 
 	PutProjectMember(ctx context.Context, m domain.ProjectMember) (domain.ProjectMember, error)
 	GetProjectMember(ctx context.Context, projectID domain.ID, actor domain.ActorRef) (domain.ProjectMember, error)
@@ -277,6 +280,9 @@ type CardStore interface {
 	// expired ones included until the sweeper deletes them; callers judge the
 	// lease with Claim.Expired.
 	ListClaimsByActor(ctx context.Context, orgID domain.ID, actor domain.ActorRef) ([]domain.Claim, error)
+	// ListClaimsByProject returns the claim rows on the project's cards,
+	// expired ones included.
+	ListClaimsByProject(ctx context.Context, projectID domain.ID) ([]domain.Claim, error)
 	// RenewClaims extends, by the project's lease from now, the caller's live
 	// claims that have less than half of that lease left, and returns them.
 	// For an agent only the claims taken in session count.

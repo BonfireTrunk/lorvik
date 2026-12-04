@@ -129,6 +129,7 @@ type Querier interface {
 	// Expired rows are included until the sweeper removes them; the lease is
 	// the caller's to judge against its own clock.
 	ListClaimsByActor(ctx context.Context, arg ListClaimsByActorParams) ([]Claim, error)
+	ListClaimsByProject(ctx context.Context, projectID int64) ([]Claim, error)
 	ListComments(ctx context.Context, arg ListCommentsParams) ([]Comment, error)
 	// Grants past their end whose row was not ended yet.
 	ListEndedAgentSessionGrants(ctx context.Context, arg ListEndedAgentSessionGrantsParams) ([]AgentSessionGrant, error)
@@ -263,6 +264,8 @@ type Querier interface {
 	UpdateProject(ctx context.Context, arg UpdateProjectParams) (Project, error)
 	UpdateToken(ctx context.Context, arg UpdateTokenParams) error
 	UpdateUser(ctx context.Context, arg UpdateUserParams) (User, error)
+	// Invitations are pending rows with a granter; a withdrawn one is removed.
+	WithdrawInvitations(ctx context.Context, arg WithdrawInvitationsParams) error
 }
 
 var _ Querier = (*Queries)(nil)

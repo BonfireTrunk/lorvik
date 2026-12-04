@@ -218,6 +218,14 @@ func (s *Service) UpdateProject(ctx context.Context, slug string, in apitypes.Up
 			return err
 		}
 		role = a.role
+		// The cards claimed in the project are locked before its row
+		// (lockorder.go), for the claims a change of visibility releases.
+		var claimed []domain.ID
+		if in.Visibility != nil {
+			if claimed, perr = lockClaimedCards(ctx, tx, proj.ID); perr != nil {
+				return perr
+			}
+		}
 		proj, perr = tx.LockProject(ctx, proj.ID)
 		if perr != nil {
 			return fmt.Errorf("lock project: %w", perr)
@@ -280,6 +288,11 @@ func (s *Service) UpdateProject(ctx context.Context, slug string, in apitypes.Up
 			return fmt.Errorf("update project: %w", uerr)
 		}
 		out = updated
+		if in.Visibility != nil {
+			if err := s.releaseClaimsInProject(ctx, tx, p, out, claimed); err != nil {
+				return err
+			}
+		}
 		return s.emitP(ctx, tx, p, &out.ID, typ, projectSubject(out.ID),
 			payload(out.Name, "slug", out.Slug, "visibility", out.Visibility.String(), "status", recordStatus(out.Status, "archived"), "agent_join", out.AgentJoin.String()))
 	})
@@ -349,6 +362,9 @@ func (s *Service) PutProjectMember(ctx context.Context, slug string, target doma
 			return fmt.Errorf("put project member: %w", err)
 		}
 		out, pslug = saved, proj.Slug
+		if err := s.releaseClaimsOfActors(ctx, tx, p, target); err != nil {
+			return err
+		}
 		return s.emitP(ctx, tx, p, &proj.ID, domain.EventMembershipGranted, membershipSubject(target.ID),
 			grantPayload(target, role, rights, map[string]any{"project": proj.Slug}))
 	})
@@ -388,6 +404,9 @@ func (s *Service) RemoveProjectMember(ctx context.Context, slug string, target d
 			if err := s.endSessionGrants(ctx, tx, p, agent, &proj.ID); err != nil {
 				return err
 			}
+		}
+		if err := s.releaseClaimsOfActors(ctx, tx, p, target); err != nil {
+			return err
 		}
 		if err := s.dropAssignments(ctx, tx, p, target); err != nil {
 			return err
