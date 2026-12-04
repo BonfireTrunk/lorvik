@@ -107,6 +107,13 @@ func (s *Service) sweepOnce(ctx context.Context, now time.Time) (int, error) {
 func (s *Service) expireClaim(ctx context.Context, cardID domain.ID, now time.Time) (bool, error) {
 	settled := false
 	err := s.store.WithTx(ctx, func(tx Store) error {
+		// The card first, then its claim: the order of every request that
+		// writes both (lockorder.go).
+		c, cerr := tx.LockCard(ctx, cardID)
+		gone := errors.Is(cerr, domain.ErrNotFound)
+		if cerr != nil && !gone {
+			return cerr
+		}
 		cl, err := tx.LockExpiredClaim(ctx, cardID, now)
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil
@@ -117,13 +124,9 @@ func (s *Service) expireClaim(ctx context.Context, cardID domain.ID, now time.Ti
 		if err := tx.DeleteClaim(ctx, cardID); err != nil {
 			return fmt.Errorf("delete claim: %w", err)
 		}
-		c, err := tx.GetCard(ctx, cardID)
-		if errors.Is(err, domain.ErrNotFound) {
+		if gone {
 			s.logger.DebugContext(ctx, "claimed card gone during sweep", "card", cardID)
 			return nil
-		}
-		if err != nil {
-			return err
 		}
 		if c.Released(now) {
 			if c, err = tx.UpdateCard(ctx, c, c.Version); err != nil {

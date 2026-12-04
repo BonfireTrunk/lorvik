@@ -12,6 +12,11 @@ RETURNING *;
 -- name: GetCard :one
 SELECT * FROM cards WHERE id = @id;
 
+-- name: LockCard :one
+-- Takes the row lock a write would, and reads the row as committed at that
+-- moment: a request that locked the card sees every change committed before it.
+SELECT * FROM cards WHERE id = @id FOR UPDATE;
+
 -- name: GetCards :many
 SELECT * FROM cards WHERE id = ANY(@ids::bigint[]);
 
@@ -151,6 +156,14 @@ VALUES (@card_id, @org_id, @project_id, @actor_kind, @actor_id, @session, @expir
 ON CONFLICT (card_id) DO UPDATE
     SET actor_kind = EXCLUDED.actor_kind, actor_id = EXCLUDED.actor_id, session = EXCLUDED.session,
         expires_at = EXCLUDED.expires_at, created_at = EXCLUDED.created_at, lease_seconds = EXCLUDED.lease_seconds;
+
+-- name: ExtendClaim :execrows
+-- Moves the end of a claim the caller observed: the same holder, session and
+-- acquisition. A claim released or taken over since matches no row, and
+-- nothing is inserted.
+UPDATE claims SET expires_at = @expires_at, lease_seconds = @lease_seconds
+WHERE card_id = @card_id AND actor_kind = @actor_kind AND actor_id = @actor_id
+  AND session = @session AND created_at = @created_at;
 
 -- name: DeleteClaim :exec
 DELETE FROM claims WHERE card_id = @card_id;

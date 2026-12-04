@@ -12,16 +12,33 @@ import (
 	"github.com/BonfireTrunk/lorvik/internal/domain"
 )
 
-// cardMutation loads a card in a transaction, lets fn change it, and returns
-// the result. fn persists what it changes and may append events.
+// cardMutation loads a card in a transaction, with the locks of lockorder.go
+// on it and its story, lets fn change it, and returns the result. fn persists
+// what it changes and may append events.
 func (s *Service) cardMutation(ctx context.Context, slug string, number int64, fn func(tx Store, p Principal, proj domain.Project, a access, c *domain.Card) error) (apitypes.Card, error) {
+	return s.mutateCard(ctx, slug, number, false, fn)
+}
+
+// cardMutationAlone is cardMutation for a change that writes only the card,
+// so its story stays free.
+func (s *Service) cardMutationAlone(ctx context.Context, slug string, number int64, fn func(tx Store, p Principal, proj domain.Project, a access, c *domain.Card) error) (apitypes.Card, error) {
+	return s.mutateCard(ctx, slug, number, true, fn)
+}
+
+func (s *Service) mutateCard(ctx context.Context, slug string, number int64, alone bool, fn func(tx Store, p Principal, proj domain.Project, a access, c *domain.Card) error) (apitypes.Card, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return apitypes.Card{}, err
 	}
 	var out domain.Card
 	err = s.store.WithTx(ctx, func(tx Store) error {
-		proj, a, c, lerr := s.loadCard(ctx, tx, p, slug, number)
+		load := s.loadCardLocked
+		if alone {
+			load = func(ctx context.Context, tx Store, p Principal, slug string, number int64, _ *int64) (domain.Project, access, domain.Card, error) {
+				return s.loadCardAlone(ctx, tx, p, slug, number)
+			}
+		}
+		proj, a, c, lerr := load(ctx, tx, p, slug, number, nil)
 		if lerr != nil {
 			return lerr
 		}
@@ -173,7 +190,7 @@ func (s *Service) Renew(ctx context.Context, slug string, number, version int64,
 	if err != nil {
 		return apitypes.Card{}, err
 	}
-	return s.cardMutation(ctx, slug, number, func(tx Store, p Principal, proj domain.Project, a access, c *domain.Card) error {
+	return s.cardMutationAlone(ctx, slug, number, func(tx Store, p Principal, proj domain.Project, a access, c *domain.Card) error {
 		if err := a.require(p, domain.PermCardWrite); err != nil {
 			return err
 		}
@@ -188,7 +205,9 @@ func (s *Service) Renew(ctx context.Context, slug string, number, version int64,
 			return withHint(fmt.Errorf("%w: #%d", domain.ErrNotClaimant, c.Number), "claim the card first with `lorvik claim <n>`")
 		}
 		cl.Renew(s.now(), proj.Lease, stated)
-		if err := tx.PutClaim(ctx, *cl); err != nil {
+		if err := tx.ExtendClaim(ctx, *cl); errors.Is(err, domain.ErrNotFound) {
+			return withHint(fmt.Errorf("%w: #%d", domain.ErrNotClaimant, c.Number), "claim the card first with `lorvik claim <n>`")
+		} else if err != nil {
 			return fmt.Errorf("renew claim: %w", err)
 		}
 		s.logger.DebugContext(ctx, "lease renewed", "project", proj.Slug, "card", c.Number, "actor", p.Actor.ID, "expires_at", cl.ExpiresAt)
@@ -198,7 +217,7 @@ func (s *Service) Renew(ctx context.Context, slug string, number, version int64,
 
 // Release gives a claim back; a working card returns to ready.
 func (s *Service) Release(ctx context.Context, slug string, number, version int64) (apitypes.Card, error) {
-	return s.cardMutation(ctx, slug, number, func(tx Store, p Principal, proj domain.Project, a access, c *domain.Card) error {
+	return s.cardMutationAlone(ctx, slug, number, func(tx Store, p Principal, proj domain.Project, a access, c *domain.Card) error {
 		if err := a.require(p, domain.PermCardWrite); err != nil {
 			return err
 		}
@@ -779,7 +798,7 @@ func standaloneFold(c domain.Card, to domain.Status, f apitypes.Fold) (string, e
 // FoldCard folds a done card that has no parent into a document, or into
 // nothing when no durable change was made.
 func (s *Service) FoldCard(ctx context.Context, slug string, number int64, in apitypes.FoldCard) (apitypes.Card, error) {
-	return s.cardMutation(ctx, slug, number, func(tx Store, p Principal, proj domain.Project, a access, c *domain.Card) error {
+	return s.cardMutationAlone(ctx, slug, number, func(tx Store, p Principal, proj domain.Project, a access, c *domain.Card) error {
 		if _, err := s.requireCardEdit(ctx, tx, p, a, *c, false); err != nil {
 			return err
 		}
@@ -840,16 +859,37 @@ func (s *Service) checkTransition(ctx context.Context, tx Store, p Principal, a 
 // answered when it completed: a question closed with an answer, or any other
 // card done. A dropped blocker, or a question closed unanswered, did not.
 func (s *Service) unblockDependents(ctx context.Context, tx Store, p Principal, blocker domain.Card) error {
-	answered := blocker.Status == domain.StatusDone && (blocker.Kind != domain.KindQuestion || blocker.Question != nil && blocker.Question.AnsweredBy != nil)
-	links, err := tx.ListCardLinks(ctx, blocker.ID)
-	if err != nil {
-		return fmt.Errorf("list links of #%d: %w", blocker.Number, err)
+	return s.unblockDependentsOf(ctx, tx, p, []domain.Card{blocker})
+}
+
+// unblockDependentsOf is unblockDependents for several blockers that all
+// closed in this request. The cards they block are locked by ascending id and
+// judged after every blocker is written, and a card that is itself one of the
+// blockers is left alone: it is closed already.
+func (s *Service) unblockDependentsOf(ctx context.Context, tx Store, p Principal, blockers []domain.Card) error {
+	closed := make(map[domain.ID]bool, len(blockers))
+	for _, b := range blockers {
+		closed[b.ID] = true
 	}
-	for _, l := range links {
-		if l.Kind != domain.LinkBlocks || l.FromCardID != blocker.ID {
-			continue
+	first := map[domain.ID]domain.Card{}
+	var order []domain.ID
+	for _, b := range blockers {
+		ids, err := blockedBy(ctx, tx, b)
+		if err != nil {
+			return err
 		}
-		if err := s.unblockIfClear(ctx, tx, p, l.ToCardID, blocker, answered); err != nil {
+		for _, id := range ids {
+			if _, seen := first[id]; !seen && !closed[id] {
+				first[id] = b
+				order = append(order, id)
+			}
+		}
+	}
+	slices.Sort(order)
+	for _, id := range order {
+		b := first[id]
+		answered := b.Status == domain.StatusDone && (b.Kind != domain.KindQuestion || b.Question != nil && b.Question.AnsweredBy != nil)
+		if err := s.unblockIfClear(ctx, tx, p, id, b, answered); err != nil {
 			return err
 		}
 	}
@@ -861,7 +901,7 @@ func (s *Service) unblockDependents(ctx context.Context, tx Store, p Principal, 
 // or a blocker that completed: when its last blocker is unlinked, dropped or
 // a question closed unanswered, it goes back to backlog (#283).
 func (s *Service) unblockIfClear(ctx context.Context, tx Store, p Principal, cardID domain.ID, blocker domain.Card, answered bool) error {
-	t, err := tx.GetCard(ctx, cardID)
+	t, err := tx.LockCard(ctx, cardID)
 	if err != nil {
 		return fmt.Errorf("load blocked card: %w", err)
 	}
@@ -930,7 +970,7 @@ func (s *Service) Answer(ctx context.Context, slug string, number int64, in apit
 	var out domain.Card
 	var loc string
 	err = s.store.WithTx(ctx, func(tx Store) error {
-		proj, a, c, lerr := s.loadCard(ctx, tx, p, slug, number)
+		proj, a, c, lerr := s.loadCardLocked(ctx, tx, p, slug, number, nil)
 		if lerr != nil {
 			return lerr
 		}
@@ -1023,6 +1063,9 @@ func (s *Service) Answer(ctx context.Context, slug string, number int64, in apit
 				return cerr
 			}
 		}
+		if err := lockBlocked(ctx, tx, q); err != nil {
+			return err
+		}
 		if in.Decide {
 			d, derr := s.decideFromAnswer(ctx, tx, p, proj, q)
 			if derr != nil {
@@ -1046,7 +1089,7 @@ func (s *Service) Answer(ctx context.Context, slug string, number int64, in apit
 // on the card and lets it stand. Only that person can; nothing else about
 // the card changes.
 func (s *Service) Keep(ctx context.Context, slug string, number, version int64) (apitypes.Card, error) {
-	return s.cardMutation(ctx, slug, number, func(tx Store, p Principal, proj domain.Project, _ access, c *domain.Card) error {
+	return s.cardMutationAlone(ctx, slug, number, func(tx Store, p Principal, proj domain.Project, _ access, c *domain.Card) error {
 		if err := p.requireWritable(); err != nil {
 			return err
 		}
@@ -1076,7 +1119,7 @@ func settledBy(b domain.Behalf) []any {
 // a person who may answer questions can mark it; an agent says why, and that
 // note is posted as its comment. Only a person who may answer clears it.
 func (s *Service) ForPerson(ctx context.Context, slug string, number int64, in apitypes.MarkForPerson) (apitypes.Card, error) {
-	return s.cardMutation(ctx, slug, number, func(tx Store, p Principal, proj domain.Project, a access, c *domain.Card) error {
+	return s.cardMutationAlone(ctx, slug, number, func(tx Store, p Principal, proj domain.Project, a access, c *domain.Card) error {
 		if err := p.requireWritable(); err != nil {
 			return err
 		}
@@ -1270,7 +1313,7 @@ func (s *Service) LinkCards(ctx context.Context, slug string, number int64, in a
 	}
 	var out domain.Card
 	err = s.store.WithTx(ctx, func(tx Store) error {
-		proj, a, c, lerr := s.loadCard(ctx, tx, p, slug, number)
+		proj, a, c, lerr := s.loadCardLocked(ctx, tx, p, slug, number, nil)
 		if lerr != nil {
 			return lerr
 		}
@@ -1300,6 +1343,9 @@ func (s *Service) LinkCards(ctx context.Context, slug string, number int64, in a
 			}
 		}
 		if kind == domain.LinkBlocks && !c.Status.Terminal() {
+			if to, rerr = lockedCard(ctx, tx, to.ID); rerr != nil {
+				return rerr
+			}
 			if berr := s.blockCard(ctx, tx, p, ta, c, to); berr != nil {
 				return berr
 			}
@@ -1336,7 +1382,7 @@ func (s *Service) UnlinkCards(ctx context.Context, slug string, number int64, ki
 		return err
 	}
 	return s.store.WithTx(ctx, func(tx Store) error {
-		proj, a, c, lerr := s.loadCard(ctx, tx, p, slug, number)
+		proj, a, c, lerr := s.loadCardLocked(ctx, tx, p, slug, number, nil)
 		if lerr != nil {
 			return lerr
 		}

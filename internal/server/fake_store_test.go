@@ -25,6 +25,8 @@ import (
 // paging with capped remaining counts, and ErrNotFound for misses.
 type fakeStore struct {
 	mu sync.Mutex
+	// lockLog is the card ids LockCard was asked for, in order.
+	lockLog []domain.ID
 
 	orgs       map[domain.ID]*domain.Org
 	users      map[domain.ID]*domain.User
@@ -915,6 +917,15 @@ func (f *fakeStore) GetCard(_ context.Context, id domain.ID) (domain.Card, error
 	return domain.Card{}, notFound("card")
 }
 
+// LockCard reads the card and records the lock, so a test can check the order
+// in which a request takes them.
+func (f *fakeStore) LockCard(ctx context.Context, id domain.ID) (domain.Card, error) {
+	f.mu.Lock()
+	f.lockLog = append(f.lockLog, id)
+	f.mu.Unlock()
+	return f.GetCard(ctx, id)
+}
+
 func (f *fakeStore) GetCards(_ context.Context, ids []domain.ID) ([]domain.Card, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -1416,6 +1427,17 @@ func (f *fakeStore) PutClaim(_ context.Context, c domain.Claim) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.claims[c.CardID] = &c
+	return nil
+}
+
+func (f *fakeStore) ExtendClaim(_ context.Context, c domain.Claim) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	cur, ok := f.claims[c.CardID]
+	if !ok || cur.Actor != c.Actor || cur.Session != c.Session || !cur.CreatedAt.Equal(c.CreatedAt) {
+		return notFound("claim")
+	}
+	cur.ExpiresAt, cur.Lease = c.ExpiresAt, c.Lease
 	return nil
 }
 

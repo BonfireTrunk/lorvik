@@ -172,7 +172,7 @@ func (s *Service) supersedeOld(ctx context.Context, tx Store, p Principal, d dom
 		if l.Kind != domain.LinkSupersedes || l.FromCardID != d.ID {
 			continue
 		}
-		old, err := tx.GetCard(ctx, l.ToCardID)
+		old, err := lockedCard(ctx, tx, l.ToCardID)
 		if err != nil {
 			return fmt.Errorf("load superseded decision: %w", err)
 		}
@@ -206,6 +206,13 @@ func (s *Service) CreateCard(ctx context.Context, slug string, in apitypes.Creat
 		proj, a, perr := s.project(ctx, tx, p, slug)
 		if perr != nil {
 			return perr
+		}
+		if in.Parent != nil {
+			if story, serr := tx.GetCardByNumber(ctx, proj.ID, *in.Parent); serr == nil {
+				if _, lerr := lockCards(ctx, tx, story.ID); lerr != nil {
+					return lerr
+				}
+			}
 		}
 		id := s.ids.New()
 		first, repeat, kerr := s.claimRequestKey(ctx, tx, p, key, domain.RequestCreateCard, proj, id, id)
@@ -251,6 +258,14 @@ func (s *Service) CreateCard(ctx context.Context, slug string, in apitypes.Creat
 			}
 			targets = append(targets, t)
 		}
+		if lerr := lockTargets(ctx, tx, targets); lerr != nil {
+			return lerr
+		}
+		if old != nil {
+			if _, lerr := lockCards(ctx, tx, old.ID); lerr != nil {
+				return lerr
+			}
+		}
 		created, cerr := tx.CreateCard(ctx, c)
 		if cerr != nil {
 			return fmt.Errorf("create card: %w", cerr)
@@ -295,6 +310,23 @@ func (s *Service) CreateCard(ctx context.Context, slug string, in apitypes.Creat
 		return apitypes.Card{}, err
 	}
 	return s.lookup(s.store, p).card(ctx, out)
+}
+
+// lockTargets locks the cards a new question blocks, before the new card takes
+// the project's next number, and replaces each with the card as committed now.
+func lockTargets(ctx context.Context, tx Store, targets []domain.Card) error {
+	ids := make([]domain.ID, len(targets))
+	for i, t := range targets {
+		ids[i] = t.ID
+	}
+	locked, err := lockCards(ctx, tx, ids...)
+	if err != nil {
+		return err
+	}
+	for i, t := range targets {
+		targets[i] = locked[t.ID]
+	}
+	return nil
 }
 
 // requireCreateReady holds an agent that files work straight into ready to
@@ -475,7 +507,7 @@ func (s *Service) cardFilters(ctx context.Context, p Principal, f *query.CardFil
 func (s *Service) ListCards(ctx context.Context, slug string, in CardFilterQuery, sortName string, desc bool) (apitypes.CardList, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
-		return apitypes.CardList{}, err
+		return apitypes.CardList{}, fmt.Errorf("list cards: %w", err)
 	}
 	proj, _, err := s.project(ctx, s.store, p, slug)
 	if err != nil {
@@ -505,7 +537,7 @@ func (s *Service) ListCards(ctx context.Context, slug string, in CardFilterQuery
 	}
 	cards, remaining, err := s.store.ListCards(ctx, proj.ID, f)
 	if err != nil {
-		return apitypes.CardList{}, fmt.Errorf("list cards: %w", err)
+		return apitypes.CardList{}, err
 	}
 	items, err := s.lookup(s.store, p).briefs(ctx, cards)
 	if err != nil {
@@ -534,7 +566,7 @@ func (s *Service) ListAllCards(ctx context.Context, project string, in CardFilte
 	}
 	cur, err := decodeCursor(allCardList, in.Cursor)
 	if err != nil {
-		return apitypes.CardList{}, err
+		return apitypes.CardList{}, fmt.Errorf("list cards: %w", err)
 	}
 	if !cur.forSort(orderOf(in.Query, ""), false) {
 		return apitypes.CardList{}, badCursor()
@@ -564,7 +596,7 @@ func (s *Service) ListAllCards(ctx context.Context, project string, in CardFilte
 	}
 	cards, remaining, err := s.store.ListCardsIn(ctx, ids, f)
 	if err != nil {
-		return apitypes.CardList{}, fmt.Errorf("list cards: %w", err)
+		return apitypes.CardList{}, err
 	}
 	lk := s.lookup(s.store, p)
 	items, err := lk.briefs(ctx, cards)
@@ -889,7 +921,7 @@ func (s *Service) UpdateCard(ctx context.Context, slug string, number int64, in 
 	}
 	var out domain.Card
 	err = s.store.WithTx(ctx, func(tx Store) error {
-		proj, a, c, lerr := s.loadCard(ctx, tx, p, slug, number)
+		proj, a, c, lerr := s.loadCardLocked(ctx, tx, p, slug, number, in.Parent)
 		if lerr != nil {
 			return lerr
 		}

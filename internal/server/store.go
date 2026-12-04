@@ -205,6 +205,10 @@ type CardStore interface {
 	// CreateCard allocates the number from the project and sets version 1.
 	CreateCard(ctx context.Context, c domain.Card) (domain.Card, error)
 	GetCard(ctx context.Context, id domain.ID) (domain.Card, error)
+	// LockCard takes the card's row lock until the transaction ends and
+	// returns the card as committed now. See lockorder.go for the order in
+	// which a request may take card locks.
+	LockCard(ctx context.Context, id domain.ID) (domain.Card, error)
 	GetCards(ctx context.Context, ids []domain.ID) ([]domain.Card, error)
 	GetCardByNumber(ctx context.Context, projectID domain.ID, number int64) (domain.Card, error)
 	// ListCards returns one page and how many more rows follow it.
@@ -257,6 +261,10 @@ type CardStore interface {
 	GetClaims(ctx context.Context, cardIDs []domain.ID) ([]domain.Claim, error)
 	// PutClaim inserts or replaces the card's claim.
 	PutClaim(ctx context.Context, c domain.Claim) error
+	// ExtendClaim writes the end and length of the claim c as the caller
+	// observed it, ErrNotFound when the card's claim is no longer that one.
+	// It never inserts.
+	ExtendClaim(ctx context.Context, c domain.Claim) error
 	// DeleteClaim removes the card's claim; no error when none exists.
 	DeleteClaim(ctx context.Context, cardID domain.ID) error
 	// ListClaimsByActor returns the claim rows the actor holds in the org,

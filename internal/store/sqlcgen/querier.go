@@ -59,6 +59,10 @@ type Querier interface {
 	// extended or taken back meanwhile is left alone.
 	EndAgentSessionGrant(ctx context.Context, arg EndAgentSessionGrantParams) (AgentSessionGrant, error)
 	EventXid(ctx context.Context, arg EventXidParams) (string, error)
+	// Moves the end of a claim the caller observed: the same holder, session and
+	// acquisition. A claim released or taken over since matches no row, and
+	// nothing is inserted.
+	ExtendClaim(ctx context.Context, arg ExtendClaimParams) (int64, error)
 	GetAgent(ctx context.Context, id int64) (Agent, error)
 	GetAgentJoinRule(ctx context.Context, arg GetAgentJoinRuleParams) (AgentJoinRule, error)
 	GetAgentSessionGrant(ctx context.Context, arg GetAgentSessionGrantParams) (AgentSessionGrant, error)
@@ -178,6 +182,9 @@ type Querier interface {
 	// FOR UPDATE serializes the decisions that read an agent's status and write
 	// it back (approve, revoke, restore, remove) or act on it (minting a token).
 	LockAgent(ctx context.Context, id int64) (Agent, error)
+	// Takes the row lock a write would, and reads the row as committed at that
+	// moment: a request that locked the card sees every change committed before it.
+	LockCard(ctx context.Context, id int64) (Card, error)
 	// The lock is taken before the card is written, the order every claim path
 	// uses (claim row, then card row). Under the lock the expiry is checked
 	// again: a claim renewed, released or retaken meanwhile is not returned.
