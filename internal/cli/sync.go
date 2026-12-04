@@ -57,7 +57,8 @@ the next one. A refused entry is never sent again: read it with --list and
 remove it with --drop. When the server cannot be reached again, 'sync' stops
 and exits 1, leaving that entry and the rest queued.
 
-Entries of other agents or people, and of other servers, are left alone and
+Entries of other agents or people, of another sign-in (another account or org)
+and of other servers are left alone and
 counted.
 
 Examples:
@@ -114,7 +115,7 @@ func (a *app) syncList() error {
 			es = append(es, e)
 		}
 	}
-	owner, _ := a.outboxOwner()
+	who, _ := a.outboxOwner()
 	if a.asJSON {
 		if es == nil {
 			es = []outboxEntry{}
@@ -128,7 +129,7 @@ func (a *app) syncList() error {
 	}
 	for _, e := range es {
 		line := fmt.Sprintf("%s  %s  %s  %s", e.ID, p.Ago(e.At), e.Session, e.what())
-		if e.Owner != owner || !sameServer(e.Server, server) || e.Project != slug {
+		if !who.owns(e) || !sameServer(e.Server, server) || e.Project != slug {
 			line += "  (other)"
 		}
 		if e.Refused != nil {
@@ -190,7 +191,7 @@ func (a *app) syncSend(cmd *cobra.Command) error {
 	var stop error
 	earlier := 0
 	if o.exists() {
-		owner, ok := a.outboxOwner()
+		who, ok := a.outboxOwner()
 		if !ok {
 			return errors.New("cannot tell whose entries are yours: the agent has no id yet")
 		}
@@ -204,7 +205,7 @@ func (a *app) syncSend(cmd *cobra.Command) error {
 			return err
 		}
 		mine := func(e outboxEntry) bool {
-			return e.raw == "" && e.Owner == owner && sameServer(e.Server, server) && e.Project == slug
+			return e.raw == "" && who.owns(e) && sameServer(e.Server, server) && e.Project == slug
 		}
 		refusedNow := map[string]bool{}
 		stop = a.drain(cmd.Context(), c, o, slug, func(e outboxEntry) bool { return mine(e) && e.Refused == nil }, func(out sendOutcome) {
@@ -227,6 +228,9 @@ func (a *app) syncSend(cmd *cobra.Command) error {
 		rest, err := o.read()
 		if err != nil {
 			return err
+		}
+		if line := otherSignInLine(rest, who, server, slug); line != "" {
+			fmt.Fprintf(a.errOut(), "lorvik: %s\n", line)
 		}
 		for _, e := range rest {
 			switch {

@@ -21,7 +21,7 @@ import (
 // or printed.
 func (a *app) finishLogin(ctx context.Context, c *client.Client, res apitypes.TokenCreated, tokenName, createOrg string) (apitypes.TokenCreated, Settings, error) {
 	if res.Token.Scope != apitypes.ScopeSignIn {
-		return a.saveLogin(res)
+		return a.saveLogin(c, res)
 	}
 	c.SetToken(res.Secret)
 	var id string
@@ -38,7 +38,7 @@ func (a *app) finishLogin(ctx context.Context, c *client.Client, res apitypes.To
 	if err != nil {
 		return apitypes.TokenCreated{}, Settings{}, err
 	}
-	return a.saveLogin(res)
+	return a.saveLogin(c, res)
 }
 
 func (a *app) createOrg(ctx context.Context, c *client.Client, name string) (string, error) {

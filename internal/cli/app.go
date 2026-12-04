@@ -122,11 +122,13 @@ func (a *app) client() (*client.Client, error) {
 		return a.cl, nil
 	}
 	var c *client.Client
+	var s Settings
 	var err error
 	if a.f.Client != nil {
-		c, err = a.f.Client()
+		if c, err = a.f.Client(); err == nil {
+			s, _ = a.settings()
+		}
 	} else {
-		var s Settings
 		var tok string
 		if s, err = a.settings(); err == nil && s.Agent != nil {
 			s, err = a.agentToken(s, "")
@@ -150,7 +152,7 @@ func (a *app) client() (*client.Client, error) {
 		c.SessionName = a.chatName().Name
 	}
 	c.Cursor = a.storedCursor(c.Token(), c.Session)
-	c.OnToken = a.tokenRotated(c.Token())
+	c.OnToken = a.tokenRotated(c, s)
 	if a.agent != nil {
 		c.Renew = a.renewRefused
 	}
@@ -158,17 +160,13 @@ func (a *app) client() (*client.Client, error) {
 	return c, nil
 }
 
-// anonClient returns a client without a token, for login. A factory client is
-// reused as is.
-func (a *app) anonClient() (*client.Client, error) {
+// anonClient returns a client without a token for server, for login. A factory
+// client is reused as is.
+func (a *app) anonClient(server string) (*client.Client, error) {
 	if a.f.Client != nil {
 		return a.client()
 	}
-	s, err := a.settings()
-	if err != nil {
-		return nil, err
-	}
-	c, err := client.New(s.APIURL, "")
+	c, err := client.New(server, "")
 	if err != nil {
 		return nil, err
 	}

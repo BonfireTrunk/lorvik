@@ -10,7 +10,8 @@ the next one. A refused entry is never sent again: read it with --list and
 remove it with --drop. When the server cannot be reached again, 'sync' stops
 and exits 1, leaving that entry and the rest queued.
 
-Entries of other agents or people, and of other servers, are left alone and
+Entries of other agents or people, of another sign-in (another account or org)
+and of other servers are left alone and
 counted.
 
 Examples:

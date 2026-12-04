@@ -42,6 +42,9 @@ type Settings struct {
 	// repo's .lorvik.toml never sets it, since a cloned repo is not trusted
 	// with your credential.
 	TokenServer string
+	// LoginID names the sign-in that saved Token in the user config (loginIDKey);
+	// empty for a config written before sign-ins recorded one.
+	LoginID string
 	// APIURLFrom names where APIURL came from, for messages.
 	APIURLFrom string
 	// Binding is the .lorvik.toml that supplied values, if any.
@@ -72,6 +75,7 @@ func Resolve(fl Flags, getenv func(string) string, cwd string) (Settings, error)
 		APIURL:       first(fl.APIURL, envURL, bound["api_url"], user["api_url"], defaultAPIURL),
 		Token:        first(envToken, user["token"]),
 		Project:      first(fl.Project, getenv("LORVIK_PROJECT"), bound["project"]),
+		LoginID:      user[loginIDKey],
 		TokenFromEnv: envToken != "",
 		TokenServer:  first(user["api_url"], fl.APIURL, envURL, defaultAPIURL),
 		Binding:      bindPath,

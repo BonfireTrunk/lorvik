@@ -340,7 +340,8 @@ func (a *app) initInteractive(ctx context.Context, o initOpts, s Settings, cwd s
 // first, with %s for the server URL.
 func (a *app) inlineLogin(ctx context.Context, p cmdutil.Prompter, s Settings, reason string) (Settings, error) {
 	fmt.Fprintf(a.errOut(), "  "+reason+"\n", s.APIURL)
-	if err := a.trustBoundServer(ctx); err != nil {
+	target, err := a.trustBoundServer(ctx)
+	if err != nil {
 		return s, err
 	}
 	login, err := p.Input(ctx, cmdutil.Question{Title: "Login"}, "", func(v string) error {
@@ -358,7 +359,7 @@ func (a *app) inlineLogin(ctx context.Context, p cmdutil.Prompter, s Settings, r
 			return s, err
 		}
 	}
-	res, s, err := a.passwordLogin(ctx, apitypes.Login{Login: strings.TrimSpace(login), Password: pw}, "")
+	res, s, err := a.passwordLogin(ctx, target.APIURL, apitypes.Login{Login: strings.TrimSpace(login), Password: pw}, "")
 	if err != nil {
 		return s, err
 	}

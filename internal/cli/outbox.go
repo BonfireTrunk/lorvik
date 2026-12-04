@@ -76,8 +76,11 @@ type outboxEntry struct {
 	Server  string    `json:"server"`
 	Project string    `json:"project"`
 	Owner   string    `json:"owner"`
-	Session string    `json:"session"`
-	Command string    `json:"command"`
+	// Login is the sign-in the entry was queued under (loginIDKey) for an
+	// owner that is a config file; entries of an older CLI have none.
+	Login   string `json:"login,omitempty"`
+	Session string `json:"session"`
+	Command string `json:"command"`
 	// Card and Text are a comment's inputs, Card and the next three a done's.
 	Card             int64  `json:"card,omitempty"`
 	Text             string `json:"text,omitempty"`
@@ -315,15 +318,29 @@ func (a *app) serverURL() (string, error) {
 	return originOf(s.APIURL)
 }
 
-// outboxOwner says whose entries these are, without the network: the harness
-// agent's id, else the user config file the token comes from. LORVIK_TOKEN
-// names nobody, so its owner is a fingerprint of the token: entries queued
-// under one token are never sent under another. Eight hex digits of a hash
-// tell tokens apart and give nothing of the token away.
-func (a *app) outboxOwner() (string, bool) {
+// outboxWho says whose entries these are.
+type outboxWho struct {
+	// Owner is the harness agent's id, else the user config file the token
+	// comes from. LORVIK_TOKEN names nobody, so its owner is a fingerprint of
+	// the token: entries queued under one token are never sent under another.
+	// Eight hex digits of a hash tell tokens apart and give nothing of the
+	// token away.
+	Owner string
+	// Login is the sign-in saved in that config file. An agent's id and a
+	// token's fingerprint already fix the identity, so they carry none.
+	Login string
+}
+
+// owns reports whether the entry was queued by who: the same owner and, for a
+// config file, the same sign-in. A different account or org on the same file
+// is another owner.
+func (w outboxWho) owns(e outboxEntry) bool { return e.Owner == w.Owner && e.Login == w.Login }
+
+// outboxOwner says whose entries these are, without the network.
+func (a *app) outboxOwner() (outboxWho, bool) {
 	s, err := a.settings()
 	if err != nil {
-		return "", false
+		return outboxWho{}, false
 	}
 	if s.Agent != nil {
 		id := s.Agent
@@ -331,19 +348,42 @@ func (a *app) outboxOwner() (string, bool) {
 			id = a.agent
 		}
 		if id.ID == "" {
-			return "", false
+			return outboxWho{}, false
 		}
-		return "agent:" + id.ID, true
+		return outboxWho{Owner: "agent:" + id.ID}, true
 	}
 	if s.TokenFromEnv {
 		sum := sha256.Sum256([]byte(s.Token))
-		return "env:" + hex.EncodeToString(sum[:4]), true
+		return outboxWho{Owner: "env:" + hex.EncodeToString(sum[:4])}, true
 	}
 	p, err := filepath.Abs(s.ConfigPath)
 	if err != nil {
-		return "", false
+		return outboxWho{}, false
 	}
-	return "config:" + p, true
+	return outboxWho{Owner: "config:" + p, Login: s.LoginID}, true
+}
+
+// otherSignInLine says how many entries of this owner, server and project
+// were queued under another sign-in and so stay queued, or "" when none. An
+// entry without a sign-in was queued by a CLI that did not record it.
+func otherSignInLine(es []outboxEntry, who outboxWho, server, slug string) string {
+	var other, older int
+	for _, e := range es {
+		if e.raw != "" || e.Owner != who.Owner || e.Login == who.Login || e.Project != slug || !sameServer(e.Server, server) {
+			continue
+		}
+		other++
+		if e.Login == "" {
+			older++
+		}
+	}
+	switch {
+	case other == 0:
+		return ""
+	case older == other:
+		return fmt.Sprintf("%d queued writes were made by an older lorvik that did not record the sign-in, and are not sent under this one; they stay queued: lorvik sync --list shows them, --drop removes one", other)
+	}
+	return fmt.Sprintf("%d queued writes were made under another sign-in (another account or org) and are not sent under this one; they stay queued until that sign-in is back: lorvik sync --list shows them, --drop removes one", other)
 }
 
 // unreachable reports an error that says the server could not be reached: a
@@ -395,7 +435,7 @@ func (a *app) store(e *outboxEntry) error {
 	if err != nil {
 		return err
 	}
-	owner, ok := a.outboxOwner()
+	who, ok := a.outboxOwner()
 	if !ok {
 		return errors.New("cannot tell whose entry it is: the agent has no id yet")
 	}
@@ -403,7 +443,7 @@ func (a *app) store(e *outboxEntry) error {
 	if err != nil {
 		return err
 	}
-	e.At, e.Server, e.Project, e.Owner, e.Session = a.f.Time(), server, slug, owner, a.session()
+	e.At, e.Server, e.Project, e.Owner, e.Login, e.Session = a.f.Time(), server, slug, who.Owner, who.Login, a.session()
 	return o.edit(func(es []outboxEntry) ([]outboxEntry, bool, error) {
 		return append(es, *e), true, nil
 	})
@@ -618,13 +658,13 @@ func (a *app) flushOutbox(c *client.Client, slug string) {
 	if err != nil || !o.exists() {
 		return
 	}
-	owner, ok := a.outboxOwner()
+	who, ok := a.outboxOwner()
 	if !ok {
 		return
 	}
 	session := a.session()
 	eligible := func(e outboxEntry) bool {
-		return e.Owner == owner && e.Session == session && e.Refused == nil && e.Project == slug && sameServer(e.Server, server)
+		return who.owns(e) && e.Session == session && e.Refused == nil && e.Project == slug && sameServer(e.Server, server)
 	}
 	es, err := o.read()
 	if err != nil {
@@ -659,7 +699,7 @@ func (a *app) flushOutbox(c *client.Client, slug string) {
 	var waiting, refused int
 	for _, e := range es {
 		switch {
-		case e.raw != "" || e.Owner != owner || e.Project != slug || !sameServer(e.Server, server) || told[e.ID]:
+		case e.raw != "" || !who.owns(e) || e.Project != slug || !sameServer(e.Server, server) || told[e.ID]:
 		case e.Refused != nil:
 			refused++
 		default:
@@ -667,6 +707,9 @@ func (a *app) flushOutbox(c *client.Client, slug string) {
 		}
 	}
 	if line := waitingLine(waiting, refused); line != "" {
+		fmt.Fprintf(a.errOut(), "lorvik: %s\n", line)
+	}
+	if line := otherSignInLine(es, who, server, slug); line != "" {
 		fmt.Fprintf(a.errOut(), "lorvik: %s\n", line)
 	}
 }

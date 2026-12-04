@@ -47,9 +47,10 @@ func (h *harness) config(t *testing.T) string {
 	return string(b)
 }
 
-// useToken points the harness client at srv with the given secret and, like
-// a real run, makes that secret the configured one.
-func (h *harness) useToken(srv *httptest.Server, secret string, fromEnv bool) {
+// useToken points the harness client at srv with oldSecret and, like a real
+// run, makes that secret the configured one.
+func (h *harness) useToken(srv *httptest.Server, fromEnv bool) {
+	secret := oldSecret
 	if fromEnv {
 		h.env["LORVIK_TOKEN"] = secret
 	} else {

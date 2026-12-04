@@ -43,6 +43,7 @@ One entry is one JSON line:
 | `at` | When it was queued. |
 | `server`, `project` | The origin and the project slug it was queued for. |
 | `owner` | Whose entry it is: `agent:<id>` for a harness agent; `env:<fingerprint>` when the token comes from `LORVIK_TOKEN`, which names nobody (the fingerprint is the first 8 hex digits of the token's SHA-256: it tells tokens apart and the token cannot be worked out from it); otherwise `config:<absolute path of the config file>`. |
+| `login` | For a `config:` owner, the sign-in saved in that file when the entry was queued (the config key `login_id`, 2.2a). Absent for the other owners, and for entries queued by a CLI older than this field. |
 | `session` | The chat's session label when it was queued; the entry is sent under this label. |
 | `command` | `comment`, `add` or `done`. |
 | `card`, `text` | A comment's card number and text. |
@@ -51,6 +52,12 @@ One entry is one JSON line:
 | `refused` | Set when the server refused the entry: `at`, `status`, `message`. |
 
 An entry keeps the command's own inputs, not a built request, so sending it runs the code the command runs online. An `assignee` such as `me` is resolved when the entry is sent, not when it is queued.
+
+### 2.2a Whose sign-in an entry is
+
+A person's entries belong to the config file and to the sign-in saved in it. Every sign-in that saves a different secret or a different server (`lorvik login` in all its forms, and `init`'s inline sign-in) writes a fresh random `login_id` to the file; saving the same secret for the same server again, and a token rotation, keep it. An entry records the `login_id` in force when it was queued (`login`) and is sent only while the file holds the same one. After signing in as another account, or to another org of the same server, the old entries stay queued: a command or `sync` says on stderr how many (`N queued writes were made under another sign-in ... they stay queued until that sign-in is back`), `sync --list` marks them `(other)`, and they go out again if that sign-in is saved again (same secret and server). `sync --drop <id>` removes one.
+
+An entry queued by a CLI older than this field has no `login`. It matches a config file that has no `login_id` either, so it is still sent under the sign-in it was queued under. Once any sign-in saves a `login_id`, it matches nothing: it stays queued, and the stderr line names the older CLI as the reason. Nothing is dropped or sent as someone else; the write is run again by hand after `sync --drop`.
 
 ### 2.3 What an agent may do while the server is down
 
@@ -111,7 +118,7 @@ A line in the file that is not an entry is kept as it is, skipped when sending, 
 
 ### 2.5 Known defects
 
-- A person's entries are owned by the config file path. After signing in as another account into the same file, the old entries go out as the new account. Agents are keyed by agent id and are not affected.
+- The `login_id` is a local marker, not a check with the server: it tells sign-ins apart, it does not prove who the server thinks the token belongs to. Signing in to the same account and org again with a different secret (a new token) counts as another sign-in, so its entries wait for the old secret to be stored again or are dropped.
 - Entries queued under one `LORVIK_TOKEN` are another owner's once the variable holds a new token, also a new token of the same account: `sync --list` shows them as `(other)` and no command sends them. `sync --drop <id>` removes one; the write is then run again by hand.
 - A refusal that would pass later (an agent whose access is given back, a card another chat holds and then releases) still marks the entry refused for good. The entry stays listed; the command is run again by hand.
 - A DNS typo or a TLS failure in the API URL is a transport failure, so the write queues too. The stderr line names the server, which is how the typo is seen.

@@ -496,7 +496,8 @@ func TestOutboxOwner(t *testing.T) {
 			h := newQueueHarness(t, "http://localhost:8080")
 			tt.setup(t, h)
 			a := &app{f: h.f}
-			got, ok := a.outboxOwner()
+			who, ok := a.outboxOwner()
+			got := who.Owner
 			want := tt.want
 			if tt.name == "user config" {
 				want = h.owner()
@@ -1387,7 +1388,7 @@ func envOwner(t *testing.T, h *harness) string {
 	if !ok {
 		t.Fatal("no owner for LORVIK_TOKEN")
 	}
-	return owner
+	return owner.Owner
 }
 
 // LORVIK_TOKEN names nobody, so the token itself tells whose entry it is:

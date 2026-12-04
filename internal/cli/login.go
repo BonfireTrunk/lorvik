@@ -10,6 +10,7 @@ import (
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
 	"github.com/BonfireTrunk/lorvik/internal/cli/cmdutil"
+	"github.com/BonfireTrunk/lorvik/internal/client"
 )
 
 func newLogin(a *app) *cobra.Command {
@@ -78,20 +79,20 @@ Examples:
 				}
 				in.Choose = true
 			}
-			if err := a.trustBoundServer(cmd.Context()); err != nil {
+			target, err := a.trustBoundServer(cmd.Context())
+			if err != nil {
 				return err
 			}
 			if cmd.Flags().Changed("token") {
-				return a.storeToken(token, in, args)
+				return a.storeToken(token, target, in, args)
 			}
 			if len(args) > 0 {
 				in.Login = args[0]
 			}
 			var res apitypes.TokenCreated
 			var s Settings
-			var err error
 			if strings.TrimSpace(in.Login) == "" && !cmd.Flags().Changed("password") {
-				res, s, err = a.githubLogin(cmd.Context(), in, createOrg)
+				res, s, err = a.githubLogin(cmd.Context(), target.APIURL, in, createOrg)
 			} else {
 				if strings.TrimSpace(in.Login) == "" {
 					return cmdutil.Usagef("a login is required: lorvik login <login>")
@@ -99,7 +100,7 @@ Examples:
 				if in.Password, err = a.readPassword(); err != nil {
 					return err
 				}
-				res, s, err = a.passwordLogin(cmd.Context(), in, createOrg)
+				res, s, err = a.passwordLogin(cmd.Context(), target.APIURL, in, createOrg)
 			}
 			if err != nil {
 				return err
@@ -126,36 +127,38 @@ Examples:
 // repo's .lorvik.toml, and not your saved one, is the repo's choice: a cloned
 // repo could collect your password or a GitHub token, and login would save it
 // as the server every later command talks to. On a terminal you confirm it;
-// without one, --api-url or LORVIK_API_URL must name it.
-func (a *app) trustBoundServer(ctx context.Context) error {
+// without one, --api-url or LORVIK_API_URL must name it. It returns the
+// settings it approved: the sign-in goes to that server and saves the token
+// beside it, whatever the binding says by then.
+func (a *app) trustBoundServer(ctx context.Context) (Settings, error) {
 	s, err := a.settings()
 	if err != nil {
-		return err
+		return Settings{}, err
 	}
 	if s.Binding == "" || s.APIURLFrom != s.Binding || sameServer(s.APIURL, s.TokenServer) {
-		return nil
+		return s, nil
 	}
 	if !a.interactive() {
-		return &cmdutil.ExitError{
+		return Settings{}, &cmdutil.ExitError{
 			Code: cmdutil.ExitUnauthorized,
 			Err:  fmt.Errorf("%s names %s, not your saved server %s; nothing sent. If you trust it, sign in with --api-url %s", s.Binding, s.APIURL, s.TokenServer, s.APIURL),
 		}
 	}
 	ok, err := a.prompter().Confirm(ctx, cmdutil.Question{Title: fmt.Sprintf("This repo's %s (%s) names %s. Sign in to it?", bindingFile, a.tilde(s.Binding), s.APIURL)}, false)
 	if err != nil {
-		return err
+		return Settings{}, err
 	}
 	if !ok {
-		return cmdutil.ErrCancelled
+		return Settings{}, cmdutil.ErrCancelled
 	}
-	return nil
+	return s, nil
 }
 
 // passwordLogin exchanges a login and password for a token and saves it, with
 // the server URL, in the user config. It drops any cached client so the next
 // command picks up the new token. Callers print the outcome.
-func (a *app) passwordLogin(ctx context.Context, in apitypes.Login, createOrg string) (apitypes.TokenCreated, Settings, error) {
-	c, err := a.anonClient()
+func (a *app) passwordLogin(ctx context.Context, server string, in apitypes.Login, createOrg string) (apitypes.TokenCreated, Settings, error) {
+	c, err := a.anonClient(server)
 	if err != nil {
 		return apitypes.TokenCreated{}, Settings{}, err
 	}
@@ -166,23 +169,24 @@ func (a *app) passwordLogin(ctx context.Context, in apitypes.Login, createOrg st
 	return a.finishLogin(ctx, c, res, in.TokenName, createOrg)
 }
 
-// saveLogin writes a minted token and the server URL to the user config and
-// drops the cached client.
-func (a *app) saveLogin(res apitypes.TokenCreated) (apitypes.TokenCreated, Settings, error) {
+// saveLogin writes a minted token and the server that issued it, which is
+// the client's, to the user config and drops the cached client.
+func (a *app) saveLogin(c *client.Client, res apitypes.TokenCreated) (apitypes.TokenCreated, Settings, error) {
 	s, err := a.settings()
 	if err != nil {
 		return apitypes.TokenCreated{}, Settings{}, err
 	}
-	if err := UpdateUserConfig(a.getenv, map[string]string{"api_url": s.APIURL, "token": res.Secret}); err != nil {
+	s.APIURL = c.BaseURL()
+	if _, err := saveToken(tokenWrite{Path: userConfigPath(a.getenv), Server: s.APIURL, Secret: res.Secret}); err != nil {
 		return apitypes.TokenCreated{}, Settings{}, fmt.Errorf("signed in but could not save the token: %w", err)
 	}
 	a.cl = nil
 	return res, s, nil
 }
 
-// storeToken writes a given secret and the server URL to the config file
-// without contacting the server. Sign-in arguments make no sense with it.
-func (a *app) storeToken(secret string, in apitypes.Login, args []string) error {
+// storeToken writes a given secret and the approved server URL to the config
+// file without contacting the server. Sign-in arguments make no sense with it.
+func (a *app) storeToken(secret string, target Settings, in apitypes.Login, args []string) error {
 	secret = strings.TrimSpace(secret)
 	if secret == "" {
 		return cmdutil.Usagef("--token needs a secret")
@@ -190,18 +194,14 @@ func (a *app) storeToken(secret string, in apitypes.Login, args []string) error 
 	if len(args) > 0 || in.Login != "" || in.Org != "" || in.TokenName != "" {
 		return cmdutil.Usagef("--token stores a secret as it is; do not combine it with a login, --org or --token-name")
 	}
-	s, err := a.settings()
-	if err != nil {
-		return err
-	}
-	if err := UpdateUserConfig(a.getenv, map[string]string{"api_url": s.APIURL, "token": secret}); err != nil {
+	path := userConfigPath(a.getenv)
+	if _, err := saveToken(tokenWrite{Path: path, Server: target.APIURL, Secret: secret}); err != nil {
 		return fmt.Errorf("could not save the token: %w", err)
 	}
-	path := userConfigPath(a.getenv)
 	if a.asJSON {
-		return cmdutil.WriteJSON(a.out(), map[string]string{"api_url": s.APIURL, "config": path})
+		return cmdutil.WriteJSON(a.out(), map[string]string{"api_url": target.APIURL, "config": path})
 	}
-	fmt.Fprintf(a.errOut(), "lorvik: token %s saved to %s for %s\n", tokenPrefix(secret), path, s.APIURL)
+	fmt.Fprintf(a.errOut(), "lorvik: token %s saved to %s for %s\n", tokenPrefix(secret), path, target.APIURL)
 	return nil
 }
 

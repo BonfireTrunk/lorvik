@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
+	"github.com/BonfireTrunk/lorvik/internal/client"
 )
 
 // The inbox cursor and a rotated token live in the user config file next to
@@ -197,29 +198,28 @@ func (a *app) saveCursor(cursor string) error {
 	return nil
 }
 
-// tokenRotated returns the client's OnToken hook. old is the secret in use
-// before rotation. A token from the user config is replaced there, taking the
-// cursor along; one from LORVIK_TOKEN can only be announced, because the
-// environment belongs to the caller. The notice never carries the secret.
-func (a *app) tokenRotated(old string) func(string) {
+// tokenRotated returns the client's OnToken hook for c, whose token came with
+// s. A token from the user config is replaced there, taking the cursor along,
+// unless the file moved on to another sign-in or server since c was made; one
+// from LORVIK_TOKEN can only be announced, because the environment belongs to
+// the caller. The notice never carries the secret.
+func (a *app) tokenRotated(c *client.Client, s Settings) func(string) {
+	old, server := c.Token(), c.BaseURL()
 	return func(secret string) {
-		s, err := a.settings()
-		if err != nil {
-			fmt.Fprintf(a.errOut(), "lorvik: the server rotated your token but it could not be saved: %v\n", err)
-			return
-		}
 		if s.TokenFromEnv {
 			fmt.Fprintln(a.errOut(), "lorvik: the server rotated your token; LORVIK_TOKEN stops working in 24h; store the token in the config file or mint a new one with lorvik token create")
 			return
 		}
-		err = editConfig(s.ConfigPath, func(m map[string]string) (map[string]string, error) {
-			return rotatedCursors(m, old, secret, a.cl.Session, a.cl.Cursor, a.f.Time()), nil
-		})
-		if err != nil {
+		saved, err := saveToken(tokenWrite{Path: s.ConfigPath, Server: server, Secret: secret, Replaces: old, Session: c.Session, Cursor: c.Cursor, Now: a.f.Time()})
+		switch {
+		case err != nil:
 			fmt.Fprintf(a.errOut(), "lorvik: the server rotated your token but it could not be saved: %v\n", err)
-			return
+		case !saved:
+			fmt.Fprintln(a.errOut(), "lorvik: the server rotated your token, but the config file holds another sign-in now; the rotated token was not saved")
+		default:
+			old = secret
+			fmt.Fprintln(a.errOut(), "lorvik: token rotated and saved to the config file")
 		}
-		fmt.Fprintln(a.errOut(), "lorvik: token rotated and saved to the config file")
 	}
 }
 

@@ -31,6 +31,27 @@ type agentServer struct {
 	mint http.HandlerFunc
 	// extra routes must carry the agent's latest token.
 	extra map[string]http.HandlerFunc
+	// login, when set, is the login the registration and renewal must carry
+	// instead of humanToken.
+	login string
+	// rotateLogin, when set, is sent as the successor of your login with every
+	// registration and renewal answer.
+	rotateLogin string
+}
+
+func (s *agentServer) wantLogin() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.login != "" {
+		return s.login
+	}
+	return humanToken
+}
+
+func (s *agentServer) signInAs(login string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.login = login
 }
 
 func (s *agentServer) minted(prefix string, h *harness) (string, time.Time) {
@@ -44,8 +65,11 @@ func (s *agentServer) minted(prefix string, h *harness) (string, time.Time) {
 func (s *agentServer) start(h *harness) string {
 	login := func(next http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			if got := r.Header.Get("Authorization"); got != "Bearer "+humanToken {
+			if got := r.Header.Get("Authorization"); got != "Bearer "+s.wantLogin() {
 				s.t.Errorf("%s %s sent %q, want your login", r.Method, r.URL.Path, got)
+			}
+			if s.rotateLogin != "" {
+				w.Header().Set(apitypes.HeaderToken, s.rotateLogin)
 			}
 			next(w, r)
 		}
