@@ -6,9 +6,9 @@ import { readStored, removeStored, storedKeys, writeStored } from './storage'
 import type { Me } from './types'
 import { resetWorking } from './working'
 
-const KEY = 'lorvik.token'
+export const TOKEN_KEY = 'lorvik.token'
 
-export const auth = reactive<{ token: string; me: Me | null }>({ token: readStored(KEY), me: null })
+export const auth = reactive<{ token: string; me: Me | null }>({ token: readStored(TOKEN_KEY), me: null })
 
 // The storage key for a per-org setting of this browser; project slugs and the choices made on them are unique only inside an org.
 // Empty while the org is not known (GET /me failed): a value kept then would sit where every org reads it.
@@ -48,7 +48,7 @@ export function setSession(token: string, me: Me): void {
   adoptUnscopedKeys(me.org.id)
   auth.token = token
   auth.me = me
-  writeStored(KEY, token)
+  writeStored(TOKEN_KEY, token)
   useOrg(me.org.id)
   record({ users: me.user ? [me.user] : [], agents: me.agent ? [me.agent] : [] })
 }
@@ -83,7 +83,7 @@ export function takeHandoff(): string {
 export function replaceToken(token: string): void {
   if (!token || token === auth.token) return
   auth.token = token
-  writeStored(KEY, token)
+  writeStored(TOKEN_KEY, token)
 }
 
 export function clearSession(): void {
@@ -93,5 +93,5 @@ export function clearSession(): void {
   resetWorking()
   clearActors()
   clearCardCache()
-  removeStored(KEY)
+  removeStored(TOKEN_KEY)
 }

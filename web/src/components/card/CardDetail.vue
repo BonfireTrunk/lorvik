@@ -25,6 +25,7 @@ import { actorName, holderChat } from '../../lib/actors'
 import { cardActionState } from '../../composables/useCardActions'
 import { useAction } from '../../composables/useAction'
 import { api } from '../../lib/api'
+import { newestOnly } from '../../lib/newest'
 import { canHumanIn, canIn } from '../../lib/roles'
 import { decisionWord } from '../../lib/cards'
 import IconCornerLeftUp from '~icons/lucide/corner-left-up'
@@ -73,11 +74,18 @@ const stateWord = computed(() =>
   card.value && isDecision.value ? decisionWord(card.value.status, card.value.drop_reason, card.value.decision) : '',
 )
 
+// An answer for a card the view has since left must not replace the one shown: the actions below act on `card`.
+const reads = newestOnly()
+
 async function load(): Promise<void> {
+  const live = reads.begin()
   try {
-    card.value = await api.card(props.slug, num.value)
+    const read = await api.card(props.slug, num.value)
+    if (!live()) return
+    card.value = read
     error.value = null
   } catch (e) {
+    if (!live()) return
     error.value = e
     return
   }
@@ -157,6 +165,7 @@ watch(
   (c) => c.key === `${props.slug}/${num.value}` && void load(),
 )
 watch(() => [props.slug, props.number], () => {
+  reads.drop()
   card.value = null
   storyTitle.value = ''
   editing.value = false

@@ -143,13 +143,14 @@ function openStream(
     const q = new URLSearchParams()
     if (project) q.set('project', project)
     if (last) q.set('after', last)
+    const sent = auth.token
     const res = await fetch(apiUrl(`/api/v1/events/stream?${q.toString()}`), {
-      headers: { Accept: 'text/event-stream', ...authHeaders(auth.token) },
+      headers: { Accept: 'text/event-stream', ...authHeaders(sent) },
       signal,
     })
-    readResponseHeaders(res, false)
+    readResponseHeaders(res, sent)
     if (res.status === 401) {
-      clearSession()
+      if (sent === auth.token) clearSession()
       return
     }
     if (res.status === 422 && last) {

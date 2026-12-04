@@ -1,6 +1,7 @@
 import { reactive, watch } from 'vue'
 import { allPages, api } from './api'
 import { auth, readOrgStored, writeOrgStored } from './auth'
+import { newestOnly } from './newest'
 import type { Project } from './types'
 
 export const projects = reactive<{ list: Project[]; loaded: boolean; current: string }>({
@@ -9,10 +10,16 @@ export const projects = reactive<{ list: Project[]; loaded: boolean; current: st
   current: '',
 })
 
+// A list read for one org must not be applied after the signed-in org changed.
+const reads = newestOnly()
+let loading: Promise<void> | null = null
+
 // The selected project and the list belong to one org: they are read again whenever the signed-in org changes.
 watch(
   () => auth.me?.org.id,
   (id) => {
+    reads.drop()
+    loading = null
     projects.list = []
     projects.loaded = false
     projects.current = id ? readOrgStored('project') : ''
@@ -33,13 +40,25 @@ export function globalProjectSlug(fallback = ''): string {
   return globalProjectSlugs()[0] ?? fallback
 }
 
-export async function loadProjects(force = false): Promise<void> {
-  if (projects.loaded && !force) return
-  projects.list = await allPages((cursor) => api.projects(cursor))
-  projects.loaded = true
-  if (projects.current && !projects.list.some((p) => p.slug === projects.current)) {
-    projects.current = ''
-  }
+export function loadProjects(force = false): Promise<void> {
+  if (projects.loaded && !force) return Promise.resolve()
+  if (loading && !force) return loading
+  const live = reads.begin()
+  const read = (async () => {
+    const list = await allPages((cursor) => api.projects(cursor))
+    if (!live()) return
+    projects.list = list
+    projects.loaded = true
+    if (projects.current && !list.some((p) => p.slug === projects.current)) {
+      projects.current = ''
+    }
+  })()
+  loading = read
+  void read.then(
+    () => loading === read && (loading = null),
+    () => loading === read && (loading = null),
+  )
+  return read
 }
 
 /** Which projects a list covers: the selected one, or everything visible. */

@@ -57,6 +57,8 @@ export function usePagedList<T extends { id: string }>(fetchPage: (limit: number
   }
 
   function clear(): void {
+    latest++
+    loading.value = false
     items.value = []
     next.value = ''
     remaining.value = 0
@@ -80,7 +82,13 @@ export function usePagedList<T extends { id: string }>(fetchPage: (limit: number
   }
 
   if (options.autoLoad) onMounted(() => void load())
-  if (options.source) watch(options.source, () => void load())
+  // A list that cannot be read under the new filter must not keep the old one's rows or its place for "load more".
+  if (options.source) {
+    watch(options.source, () => {
+      clear()
+      void load()
+    })
+  }
 
   return { items, remaining, loading, error, hasMore, load, reload, remove, clear }
 }

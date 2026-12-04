@@ -211,16 +211,19 @@ async function readList(project: string, slot: Slot, status: CardStatus, o: List
   // A partial read is shown page by page, but only while it adds cards, so a
   // re-read never shrinks a list in view. It carries no stale clock until the
   // read ends, so no other reader takes it for a finished list.
+  const began = Date.now()
   const show = (l: StatusList, last: boolean): void => {
     if (!alive(project, slot)) return
     const held = slot.data.lists.get(status)
+    // A finished read that began before the one held was finished is older, and may be the shorter of the two.
+    if (last && held && held.at > began) return
     if (last || !held || l.items.length > held.items.length) slot.data.lists = new Map(slot.data.lists).set(status, last ? l : { ...l, at: 0 })
   }
   const wants = (l: StatusList): boolean => !isComplete(l) && (o.all || l.items.length < o.atLeast)
   let list = o.from
   if (!list) {
     const first = await api.cards(project, { status, limit: Math.min(MAX_PAGE, Math.max(PAGE, o.atLeast)) })
-    list = { items: first.items, next: first.next ?? '', remaining: first.remaining, at: Date.now() }
+    list = { items: first.items, next: first.next ?? '', remaining: first.remaining, at: began }
     if (wants(list)) show(list, false)
   }
   while (wants(list)) {

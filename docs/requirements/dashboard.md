@@ -185,6 +185,8 @@ A chat on duty (2.4) answers questions, and with the decide right accepts or rej
 - The dashboard never widens access: every summary line on the Access page is derived from the rules in `internal/domain/project.go` (`Visible`, `EffectiveRole`). When those change, 2.4 changes with them.
 - The URL is the source of truth for scope and for the open card. Components read it and write it; none keeps a shadow copy that could disagree.
 - Opening something is a history event (push); closing it or changing a filter is not (replace).
+- A read is applied only while it is still the newest ask for what it was asked for (`newestOnly` in `lib/newest.ts`): a card, a note, the Activity list, the project list and a paged list drop an answer that arrives after the page, scope, filter or org changed. A rotated token or unread count is kept only when the request carried the current session's token, and an event stream is opened only for the page and scope still shown.
+- Tabs of one browser share one session in `localStorage` (`lib/sessionSync.ts`): a sign-out in one tab ends the others' session, and a sign-in as another account or org reloads them.
 
 ## 4. Data
 
