@@ -94,6 +94,9 @@ func (c *Client) UpdateCard(ctx context.Context, slug string, n int64, in apityp
 func (c *Client) TransitionCard(ctx context.Context, slug string, n int64, in apitypes.TransitionCard) (apitypes.Card, error) {
 	var out apitypes.Card
 	err := c.do(ctx, http.MethodPost, cardPath(slug, n, "/transition"), in, &out)
+	if err == nil && (out.ID == "" || out.Number <= 0) {
+		return apitypes.Card{}, fmt.Errorf("transition card: the server answered without a card id and number")
+	}
 	return out, err
 }
 

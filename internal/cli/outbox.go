@@ -334,20 +334,34 @@ type outboxWho struct {
 // is another owner.
 func (w outboxWho) owns(e outboxEntry) bool { return e.Owner == w.Owner && e.Login == w.Login }
 
-// signIn is what a command's client was made from, taken once with the
-// credential: the server, the owner and the sign-in marker. Queueing and
-// sending use it, never a fresh read of the config, so a sign-in in another
-// terminal between the request and the queue (or between choosing entries and
-// sending them) cannot give an entry to the wrong account.
+// signIn is the sign-in of this process: the settings it started from, read
+// once when it first needed a client, before an agent was registered or
+// renewed, and kept for the life of the process, retries and failures
+// included. Queueing, sending, the stored cursor and every later look at the
+// config compare with it, so a sign-in in another terminal cannot hand this
+// process's work, or another account's agent, to someone else.
 type signIn struct {
+	settings Settings
+	// server is the origin queued writes are for.
 	server string
 	who    outboxWho
-	whoOK  bool
-	// login is the sign-in marker of the file the token came from.
-	login string
-	// path and fromEnv say where the token lives.
-	path    string
-	fromEnv bool
+	// whoOK is false while the owner is not known: an agent that has no id yet.
+	whoOK bool
+	// tried is set once a client was attempted: a later attempt is a retry.
+	tried bool
+}
+
+// stillSignedIn reports whether a config file still holds the sign-in the
+// process started with: the same marker and, when the file names one, the same
+// server. It is the one comparison every later read or write of a config file
+// makes.
+func stillSignedIn(m map[string]string, login, server string) bool {
+	return m[loginIDKey] == login && (m["api_url"] == "" || sameServer(m["api_url"], server))
+}
+
+// holds is stillSignedIn for this process.
+func (g *signIn) holds(m map[string]string) bool {
+	return stillSignedIn(m, g.settings.LoginID, g.settings.TokenServer)
 }
 
 // ownerOf says whose entries a credential's are, without the network.

@@ -114,7 +114,7 @@ func (c *Client) StreamEvents(ctx context.Context, project, after string, fn fun
 		}
 	}
 	if err := sc.Err(); err != nil && ctx.Err() == nil {
-		return fmt.Errorf("read event stream: %w", err)
+		return c.connErr(fmt.Errorf("read event stream: %w", err))
 	}
 	return nil
 }

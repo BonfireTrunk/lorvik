@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -39,6 +40,10 @@ type agentServer struct {
 	rotateLogin string
 	// registerDown, when set, counts down the registrations answered 503.
 	registerDown *atomic.Int32
+	// registerStatus is the status those registrations answer; 503 when zero.
+	registerStatus int
+	// registerHook, when set, answers registrations instead.
+	registerHook http.HandlerFunc
 }
 
 func (s *agentServer) wantLogin() string {
@@ -89,8 +94,13 @@ func (s *agentServer) start(h *harness) string {
 	}
 	routes := map[string]http.HandlerFunc{
 		"POST /api/v1/agents": login(func(w http.ResponseWriter, r *http.Request) {
+			if s.registerHook != nil {
+				s.registerHook(w, r)
+				return
+			}
 			if s.registerDown != nil && s.registerDown.Add(-1) >= 0 {
-				problem(503, apitypes.Problem{Title: "down"})(w, r)
+				status := cmp.Or(s.registerStatus, 503)
+				problem(status, apitypes.Problem{Title: "down"})(w, r)
 				return
 			}
 			secret, exp := s.minted("lvk_a_reg", h)

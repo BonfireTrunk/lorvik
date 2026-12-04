@@ -193,14 +193,10 @@ func (a *app) missingProject(ctx context.Context, c *client.Client, slug string,
 }
 
 // writeBinding writes dir/.lorvik.toml with the project and the api_url from
-// --api-url, else the one already in that file. It refuses a symlink: writing
-// through it would replace the whole file it points to, which another
-// checkout may share, with these two keys.
+// --api-url, else the one already in that file. Callers ask checkBindingTarget
+// first, for the refusal of a symlink; the write itself never goes through one.
 func (a *app) writeBinding(dir, slug string) (string, error) {
 	path := filepath.Join(dir, bindingFile)
-	if err := checkBindingTarget(dir); err != nil {
-		return "", err
-	}
 	apiURL := a.apiURL
 	if apiURL == "" {
 		old, err := readTOMLFile(path)
@@ -212,7 +208,7 @@ func (a *app) writeBinding(dir, slug string) (string, error) {
 	body := renderTOML([2]string{"project", slug}, [2]string{"api_url", apiURL})
 	// A sibling file renamed into place, so a link that appeared since
 	// checkBindingTarget is replaced and its target left alone.
-	if err := writeFileAtomicMode(path, []byte(body), 0o644); err != nil {
+	if err := writeFileAtomicMode(path, []byte(body), 0o666, true); err != nil {
 		return "", err
 	}
 	return path, nil

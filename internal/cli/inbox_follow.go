@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
-	"github.com/BonfireTrunk/lorvik/internal/cli/cmdutil"
 	"github.com/BonfireTrunk/lorvik/internal/client"
 )
 
@@ -53,7 +52,7 @@ func (a *app) followInbox(ctx context.Context, c *client.Client, limit int, once
 	c.Listener = true
 	f := &follower{
 		c: c, now: a.f.Time, project: a.optSlug(), limit: limit, once: once, errOut: a.errOut(),
-		renew:   func() error { return a.renewAgent(c) },
+		renew:   func() error { return a.renewAgent(ctx, c) },
 		minWait: followMinBackoff, maxWait: followMaxBackoff, stable: followStable,
 		print: func(ctx context.Context, wake []apitypes.Event) error {
 			return a.printWake(ctx, wake)
@@ -78,7 +77,7 @@ func (a *app) followClient(ctx context.Context) (*client.Client, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if !unreachable(err) {
+		if !retryable(err) {
 			return nil, err
 		}
 		fmt.Fprintf(a.errOut(), "lorvik: inbox --follow: %v; retrying in %s\n", err, delay)
@@ -150,7 +149,7 @@ func (f *follower) pause(ctx context.Context, err error, began time.Time, delay 
 		return true, nil
 	default:
 	}
-	if permanent(err) {
+	if !retryable(err) {
 		return true, err
 	}
 	if f.now().Sub(began) >= f.stable {
@@ -166,14 +165,19 @@ func (f *follower) pause(ctx context.Context, err error, began time.Time, delay 
 	return false, nil
 }
 
-// permanent reports a client error that a retry would repeat.
-func permanent(err error) bool {
-	if ee, ok := errors.AsType[*cmdutil.ExitError](err); ok && ee.Code == cmdutil.ExitUnauthorized {
+// retryable is the one rule for a follower failure, in setup and in reads:
+// the server could not be reached or answered 408, 429 or 5xx, or the stream
+// closed. Anything else, a rejected request, a changed sign-in or a local
+// configuration error, ends the follow, since a retry would repeat it.
+func retryable(err error) bool {
+	if errors.Is(err, errStreamClosed) {
+		return true
+	}
+	if _, ok := errors.AsType[*client.ConnError](err); ok {
 		return true
 	}
 	ae, ok := errors.AsType[*client.APIError](err)
-	return ok && ae.Status >= 400 && ae.Status < 500 &&
-		ae.Status != http.StatusRequestTimeout && ae.Status != http.StatusTooManyRequests
+	return ok && (ae.Status >= 500 || ae.Status == http.StatusRequestTimeout || ae.Status == http.StatusTooManyRequests)
 }
 
 // alreadyRead reports whether a streamed event lies at or before the cursor the

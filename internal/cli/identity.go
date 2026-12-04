@@ -116,7 +116,7 @@ func (s Settings) asAgent(id agentIdentity) (Settings, error) {
 // under the file's lock and looks again once it holds it, so chats starting
 // together register one agent and mint one token. refused, when set, is a
 // token the server turned down, renewed whatever this machine's clock says.
-func (a *app) agentToken(s Settings, refused string) (Settings, error) {
+func (a *app) agentToken(ctx context.Context, s Settings, refused string) (Settings, error) {
 	id := s.Agent
 	// The agent lives on your login: signed out, it stops at once rather than
 	// running on until its cached token lapses.
@@ -135,14 +135,11 @@ func (a *app) agentToken(s Settings, refused string) (Settings, error) {
 			fresh = cur
 			return nil, nil
 		}
-		if err := a.reloadLogin(id); err != nil {
-			return nil, err
-		}
 		stale := cur
 		if !ours {
 			cur = map[string]string{}
 		}
-		updates, err := a.mintAgentToken(cur, id, now)
+		updates, err := a.mintAgentToken(ctx, cur, id, now)
 		if err != nil {
 			return nil, err
 		}
@@ -162,32 +159,17 @@ func (a *app) agentToken(s Settings, refused string) (Settings, error) {
 	return s, nil
 }
 
-// reloadLogin reads your login again before it is used to make or renew the
-// agent. A process that outlives a rotation of your token, or a sign-in of
-// the same person, goes on with the saved successor; one whose sign-in has
-// changed to another person, org or server ends with an error instead of
-// minting for the old account over the new one's agent file.
-func (a *app) reloadLogin(id *agentIdentity) error {
-	m, err := readTOMLFile(userConfigPath(a.getenv))
-	if err != nil {
-		return err
-	}
-	if m["token"] == "" || m[loginIDKey] != id.LoginID || (m["api_url"] != "" && !sameServer(m["api_url"], id.LoginServer)) {
-		return &cmdutil.ExitError{Code: cmdutil.ExitUnauthorized, Err: fmt.Errorf(
-			"your lorvik sign-in changed since this %s chat started, so its agent %s can no longer be renewed here; start this chat or listener again", id.Harness, id.Name)}
-	}
-	id.LoginToken = m["token"]
-	return nil
-}
-
 // renewAgent renews the harness agent's token on c once it nears expiry, for
 // a command that outlives the token, such as inbox --follow.
-func (a *app) renewAgent(c *client.Client) error {
+func (a *app) renewAgent(ctx context.Context, c *client.Client) error {
 	id := a.agent
 	if id == nil || a.f.Time().Add(renewBefore).Before(id.Expires) {
 		return nil
 	}
-	s, err := a.agentToken(Settings{Token: c.Token(), Agent: id}, "")
+	if err := a.resumeSignIn(); err != nil {
+		return err
+	}
+	s, err := a.agentToken(ctx, Settings{Token: c.Token(), Agent: id}, "")
 	if err != nil {
 		return err
 	}
@@ -198,21 +180,23 @@ func (a *app) renewAgent(c *client.Client) error {
 // renewRefused is the client's Renew for a harness agent: a token the server
 // refused is replaced even when this machine's clock, perhaps behind the
 // server's, says it is fresh.
-func (a *app) renewRefused(_ context.Context, refused string) (string, error) {
-	s, err := a.agentToken(Settings{Agent: a.agent}, refused)
+func (a *app) renewRefused(ctx context.Context, refused string) (string, error) {
+	if err := a.resumeSignIn(); err != nil {
+		return "", err
+	}
+	s, err := a.agentToken(ctx, Settings{Agent: a.agent}, refused)
 	return s.Token, err
 }
 
 // mintAgentToken registers the agent when its file names none, else mints
 // it a new token, and returns the file's new keys. The inbox cursors move to
 // the new token, and the projects found are asked about again.
-func (a *app) mintAgentToken(cur map[string]string, id *agentIdentity, now time.Time) (map[string]string, error) {
+func (a *app) mintAgentToken(ctx context.Context, cur map[string]string, id *agentIdentity, now time.Time) (map[string]string, error) {
 	hc, err := client.New(id.LoginServer, id.LoginToken)
 	if err != nil {
 		return nil, err
 	}
 	hc.OnToken = a.loginRotated(id, now)
-	ctx := context.Background()
 	agentID := cur["agent_id"]
 	var secret string
 	var expires time.Time

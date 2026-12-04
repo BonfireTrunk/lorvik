@@ -127,15 +127,14 @@ func sessionCursorKey(secret, label string) string {
 // cursor, so introducing labels never re-reads history.
 func (a *app) storedCursor(secret, label string) string {
 	key := sessionCursorKey(secret, label)
-	if key == "" {
+	if key == "" || a.sign == nil {
 		return ""
 	}
-	s, err := a.settings()
-	if err != nil {
-		return ""
-	}
-	m, err := readTOMLFile(s.ConfigPath)
-	if err != nil {
+	// The file the credential came from, by the path the snapshot holds: the
+	// project binding is not read again, and a file that holds another
+	// sign-in has no cursor for this one.
+	m, err := readTOMLFile(a.sign.settings.ConfigPath)
+	if err != nil || (!a.sign.settings.TokenFromEnv && !a.sign.holds(m)) {
 		return ""
 	}
 	v, ok := m[key]
@@ -156,19 +155,21 @@ func (a *app) saveCursor(cursor string) error {
 	if sessionCursorKey(token, a.cl.Session) == "" {
 		return fmt.Errorf("no token to store the inbox cursor under; run `lorvik login` or set LORVIK_TOKEN")
 	}
-	sg := a.sign
-	err := editConfig(sg.path, func(m map[string]string) (map[string]string, error) {
+	sg := a.sign.settings
+	err := editConfig(sg.ConfigPath, func(m map[string]string) (map[string]string, error) {
 		token := token
-		if !sg.fromEnv && m["token"] != "" && m["token"] != token {
-			// The file's token changed since this command started. It is a
-			// rotation by another chat of the same sign-in when marker and
-			// server agree; its cursors moved to the new token, so this one
-			// follows them. Otherwise another account or server signed in,
-			// and a cursor read under the old one must not move its feed.
-			if m[loginIDKey] != sg.login || (m["api_url"] != "" && !sameServer(m["api_url"], sg.server)) {
+		if !sg.TokenFromEnv {
+			// A file that now holds another sign-in or server is not this
+			// cursor's: what was read under the old one must not move the
+			// new one's feed, whether or not the secret is the same.
+			if !a.sign.holds(m) {
 				return nil, nil
 			}
-			token = m["token"]
+			// Another chat of the same sign-in rotated the token; its cursors
+			// moved to the new token, so this one follows them.
+			if m["token"] != "" && m["token"] != token {
+				token = m["token"]
+			}
 		}
 		key := sessionCursorKey(token, a.cl.Session)
 		updates := map[string]string{key: cursor}

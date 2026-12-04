@@ -108,6 +108,7 @@ Examples:
 						cancel()
 					}()
 				}
+				a.ctx = ctx
 				c, err := a.followClient(ctx)
 				if err != nil {
 					if ctx.Err() != nil {

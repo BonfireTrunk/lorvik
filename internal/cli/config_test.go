@@ -381,3 +381,8 @@ func TestUpdateUserConfigRoundTripsThroughResolve(t *testing.T) {
 		t.Errorf("round trip = %+v %v", got, err)
 	}
 }
+
+// UpdateUserConfigFile sets keys in the config file at path.
+func UpdateUserConfigFile(path string, updates map[string]string) error {
+	return editConfig(path, func(map[string]string) (map[string]string, error) { return updates, nil })
+}

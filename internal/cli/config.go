@@ -295,17 +295,24 @@ func editConfig(path string, change func(current map[string]string) (map[string]
 // writeFileAtomic writes data to a temp file beside path and renames it, so a
 // concurrent reader never sees a half-written file. The directory exists:
 // the caller creates it before locking.
-func writeFileAtomic(path string, data []byte) error { return writeFileAtomicMode(path, data, 0o600) }
+func writeFileAtomic(path string, data []byte) error {
+	return writeFileAtomicMode(path, data, 0o600, false)
+}
 
-// writeFileAtomicMode is writeFileAtomic with the file's permissions. The
-// rename replaces whatever stands at path, a symbolic link included, and never
-// writes through it.
-func writeFileAtomicMode(path string, data []byte, perm os.FileMode) error {
+// writeFileAtomicMode is writeFileAtomic with the file's permissions. With
+// keepMode an existing regular file keeps its own mode and a new one gets perm
+// as the umask leaves it, as a plain write would; without it the file gets
+// exactly perm. The rename replaces whatever stands at path, a symbolic link
+// included, and never writes through it.
+func writeFileAtomicMode(path string, data []byte, perm os.FileMode, keepMode bool) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
 	if err != nil {
 		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}
 	defer os.Remove(tmp.Name())
+	if keepMode {
+		perm = modeFor(path, perm)
+	}
 	if err := tmp.Chmod(perm); err != nil {
 		tmp.Close()
 		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
@@ -325,4 +332,24 @@ func writeFileAtomicMode(path string, data []byte, perm os.FileMode) error {
 		return fmt.Errorf("write %s: %w", filepath.Base(path), err)
 	}
 	return nil
+}
+
+// modeFor is the mode a rewritten file at path gets: its own when it is a
+// regular file, else perm as the process's umask leaves it, which a probe file
+// shows without touching the process-wide mask.
+func modeFor(path string, perm os.FileMode) os.FileMode {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
+		return fi.Mode().Perm()
+	}
+	probe := filepath.Join(filepath.Dir(path), "."+filepath.Base(path)+"-mode-probe")
+	f, err := os.OpenFile(probe, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return perm
+	}
+	defer os.Remove(probe)
+	defer f.Close()
+	if fi, err := f.Stat(); err == nil {
+		return fi.Mode().Perm()
+	}
+	return perm
 }
