@@ -236,11 +236,12 @@ const setBindingRights = (a: Agent, slug: string, rights: AgentRight[]) => act((
 
 // A chat's extra rights; taking back the last one removes the grant. The grant's end and instructions are sent again, since a save replaces them.
 const setChatRights = (a: Agent, label: string, slug: string, rights: AgentRight[]) =>
-  act(() => {
+  act(async () => {
     const g = chatGrant(a, label, slug)
-    return rights.length
+    await (rights.length
       ? api.putAgentSessionGrant(a.id, label, slug, rights, { ends_at: g?.ends_at, instructions: g?.instructions })
-      : api.deleteAgentSessionGrant(a.id, label, slug)
+      : api.deleteAgentSessionGrant(a.id, label, slug))
+    chatChanged[dutyKey(a, label)] = true
   })
 
 // Where a chat can be put on duty: the agent's project access, and with an org membership every shared project.
@@ -251,19 +252,26 @@ function dutyProjects(a: Agent): string[] {
 
 const dutyOpen = reactive<Record<string, boolean>>({})
 const editOpen = reactive<Record<string, boolean>>({})
+// Chats whose rights were changed on this visit: they stay in view, so taking the last right back does not move the row into the fold mid-edit.
+const chatChanged = reactive<Record<string, boolean>>({})
 
 const CHATS_HELP =
   "A chat's grant also covers its subagents (labels ending -c<n>). lorvik status shows a chat's label."
 const OLD_CHAT_MS = 24 * 3600 * 1000
 
-// Chats seen in the last day first, then older ones for a fold; when every chat is old, no fold.
-function chatGroups(sessions: AgentSession[]): { old: boolean; items: AgentSession[] }[] {
+// In view: chats seen in the last day and chats with rights of their own, however old. The rest goes in a fold.
+function chatGroups(a: Agent): { old: boolean; items: AgentSession[] }[] {
   const cut = Date.now() - OLD_CHAT_MS
-  const isOld = (s: AgentSession): boolean => !s.last_seen_at || Date.parse(s.last_seen_at) < cut
-  const recent = sessions.filter((s) => !isOld(s))
-  const old = sessions.filter(isOld)
-  if (!recent.length) return [{ old: false, items: old }]
-  return old.length ? [{ old: false, items: recent }, { old: true, items: old }] : [{ old: false, items: recent }]
+  const isOld = (s: AgentSession): boolean =>
+    (!s.last_seen_at || Date.parse(s.last_seen_at) < cut) &&
+    !chatExtras(s).length &&
+    !dutiesOf(a, s.label).length &&
+    !chatChanged[dutyKey(a, s.label)]
+  const sessions = a.sessions ?? []
+  return [
+    { old: false, items: sessions.filter((s) => !isOld(s)) },
+    { old: true, items: sessions.filter(isOld) },
+  ].filter((g) => g.items.length)
 }
 
 // "+ answer in lorvik" for each project where the chat holds rights of its own beyond a duty.
@@ -501,9 +509,9 @@ onMounted(() => {
                 <span class="cursor-help" :title="CHATS_HELP" aria-hidden="true">?</span>
                 <span class="sr-only">{{ CHATS_HELP }}</span>
               </h4>
-              <template v-for="grp in chatGroups(a.sessions)" :key="String(grp.old)">
+              <template v-for="grp in chatGroups(a)" :key="String(grp.old)">
                 <component :is="grp.old ? 'details' : 'div'">
-                  <summary v-if="grp.old" class="meta cursor-pointer">{{ grp.items.length }} older chats</summary>
+                  <summary v-if="grp.old" class="meta cursor-pointer">{{ grp.items.length }} older {{ grp.items.length === 1 ? 'chat' : 'chats' }}</summary>
                   <ul class="divide-y divide-line" :class="{ 'mt-1.5': grp.old }">
                     <li v-for="s in grp.items" :key="s.label" class="space-y-1.5 py-1.5">
                       <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
