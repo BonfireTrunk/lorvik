@@ -249,7 +249,7 @@ func TestLockRunAcquiresRunsAndReleases(t *testing.T) {
 	if err := h.run(t, "lock", "run", "schema", "-m", "x", "--", "true"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"PUT /api/v1/locks/schema", "DELETE /api/v1/locks/schema"}; !slices.Equal(rec.calls(), want) {
+	if want := []string{"PUT /api/v1/locks/schema", "DELETE /api/v1/locks/schema?lock=9001"}; !slices.Equal(rec.calls(), want) {
 		t.Errorf("calls = %v, want %v", rec.calls(), want)
 	}
 	if h.out.String() != "" || h.errOut.String() != "" {
@@ -289,8 +289,26 @@ func TestLockRunExitsWithTheCommandsCodeAndReleases(t *testing.T) {
 	if cmdutil.ExitCode(err) != 3 {
 		t.Fatalf("exit = %d (%v), want 3", cmdutil.ExitCode(err), err)
 	}
-	if got := rec.calls(); got[len(got)-1] != "DELETE /api/v1/locks/schema" {
+	if got := rec.calls(); got[len(got)-1] != "DELETE /api/v1/locks/schema?lock=9001" {
 		t.Errorf("calls = %v, want a final DELETE", got)
+	}
+}
+
+// A run renews and releases the lease it took, by its id, so after a pause past
+// the lease it cannot renew or free a lock someone took since.
+func TestLockRunRenewsAndReleasesTheLeaseItTook(t *testing.T) {
+	t.Parallel()
+	var rec recorder
+	h := newHarness(t, serve(t, lockRunRoutes(&rec, reply(200, fixtureLock()))))
+	h.f.LockRenew = 20 * time.Millisecond
+	if err := h.run(t, "lock", "run", "schema", "-m", "x", "--", "sleep", "0.2"); err != nil {
+		t.Fatal(err)
+	}
+	if body := rec.last(t, "POST /api/v1/locks/schema/renew").Body; !strings.Contains(body, `"lock":"9001"`) {
+		t.Errorf("renewal body %s, want the lease id 9001", body)
+	}
+	if got := rec.calls(); got[len(got)-1] != "DELETE /api/v1/locks/schema?lock=9001" {
+		t.Errorf("calls = %v, want the release of lease 9001 last", got)
 	}
 }
 
@@ -304,8 +322,8 @@ func TestLockRunKillsTheCommandWhenARenewalFails(t *testing.T) {
 	if cmdutil.ExitCode(err) != cmdutil.ExitConflict {
 		t.Fatalf("exit = %d (%v), want 4", cmdutil.ExitCode(err), err)
 	}
-	if !strings.HasPrefix(err.Error(), "lock schema lost: ") || !strings.HasSuffix(err.Error(), "; command killed") {
-		t.Errorf("error = %q", err)
+	if msg := cmdutil.FormatError(err, nil); !strings.HasPrefix(msg, "lorvik: lock schema lost: ") || !strings.HasSuffix(msg, "; command killed") {
+		t.Errorf("printed error = %q", msg)
 	}
 	if time.Since(start) > 10*time.Second {
 		t.Errorf("took %s: the command was not killed", time.Since(start))

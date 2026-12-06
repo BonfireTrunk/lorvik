@@ -450,8 +450,9 @@ func TestRoutesAndMethods(t *testing.T) {
 			return err
 		}, "PUT", "/api/v1/locks/db%2Fschema", `{"purpose":"migrate","ttl_seconds":120}`},
 		{"renew lock", func() error { _, err := c.RenewLock(ctx, "gen", apitypes.RenewLock{TTLSeconds: 300}); return err }, "POST", "/api/v1/locks/gen/renew", `{"ttl_seconds":300}`},
-		{"release lock", func() error { return c.ReleaseLock(ctx, "gen", false) }, "DELETE", "/api/v1/locks/gen", ""},
-		{"force release lock", func() error { return c.ReleaseLock(ctx, "gen", true) }, "DELETE", "/api/v1/locks/gen?force=true", ""},
+		{"release lock", func() error { return c.ReleaseLock(ctx, "gen", false, "") }, "DELETE", "/api/v1/locks/gen", ""},
+		{"force release lock", func() error { return c.ReleaseLock(ctx, "gen", true, "") }, "DELETE", "/api/v1/locks/gen?force=true", ""},
+		{"release one lease", func() error { return c.ReleaseLock(ctx, "gen", false, "77") }, "DELETE", "/api/v1/locks/gen?lock=77", ""},
 		{"list locks", func() error { _, err := c.ListLocks(ctx, PageParams{}); return err }, "GET", "/api/v1/locks", ""},
 		{"update project", func() error {
 			s := "archived"

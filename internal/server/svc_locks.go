@@ -162,6 +162,9 @@ func (s *Service) RenewLock(ctx context.Context, name string, in apitypes.RenewL
 		if err != nil {
 			return err
 		}
+		if err := sameLease(cur, in.Lock); err != nil {
+			return err
+		}
 		if !cur.HeldBy(p.Actor, p.Session) {
 			return withHint(fmt.Errorf("%w: lock %q is held by %s %s (session %q)", domain.ErrForbidden, name, cur.Holder.Kind, cur.Holder.ID, cur.Session),
 				"only the session that took the lock can renew it")
@@ -199,9 +202,8 @@ func (s *Service) ReleaseLock(ctx context.Context, name string, force bool, lock
 		if err != nil {
 			return err
 		}
-		if lockID != "" && cur.ID.String() != lockID {
-			return withHint(fmt.Errorf("%w: lock %q is not the lease you looked at; it changed hands", domain.ErrLockHeld, name),
-				"look at the locks again before releasing one")
+		if err := sameLease(cur, lockID); err != nil {
+			return err
 		}
 		forced := false
 		if cur.Holder != p.Actor {
@@ -223,6 +225,16 @@ func (s *Service) ReleaseLock(ctx context.Context, name string, force bool, lock
 		}
 		return s.emitP(ctx, tx, p, nil, domain.EventLockReleased, lockSubject(cur), pl)
 	})
+}
+
+// sameLease checks a lease id the caller named: a lock taken again since has
+// another id, and is not the caller's to renew or release.
+func sameLease(cur domain.Lock, lockID string) error {
+	if lockID == "" || cur.ID.String() == lockID {
+		return nil
+	}
+	return withHint(fmt.Errorf("%w: lock %q is not the lease you mean; it changed hands", domain.ErrLockHeld, cur.Name),
+		"look at the locks again")
 }
 
 // liveLock loads the org's lock of that name; a lapsed one counts as gone,

@@ -1061,6 +1061,9 @@ type AcquireLock struct {
 // RenewLock is the body of POST /locks/{name}/renew.
 type RenewLock struct {
 	TTLSeconds int `json:"ttl_seconds,omitempty" doc:"new lease length from now, 60 to 3600; omitted means 600"`
+	// Lock is the id of the lease the caller holds; when set, a lock that was
+	// taken again since (a new id) is a 409 and is left as it is.
+	Lock string `json:"lock,omitempty" doc:"renew only if the lock still has this id; 409 when it lapsed and was taken again"`
 }
 
 // Agent is a registered non-human actor.

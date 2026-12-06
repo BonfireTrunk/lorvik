@@ -304,6 +304,27 @@ func TestReleaseNamesTheLeaseItMeans(t *testing.T) {
 	}
 }
 
+// A lock run paused past its lease must not renew or release the lease the same
+// chat, or another one, took since.
+func TestRenewNamesTheLeaseItMeans(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.lockUsers()
+	old := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "first run", TTLSeconds: 60}).created(t)
+	e.advance(61 * time.Second)
+	taken := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "second run", TTLSeconds: 60}).created(t)
+	rec := e.do(agentSecret, http.MethodPost, "/locks/gen/renew", apitypes.RenewLock{TTLSeconds: 3600, Lock: old.ID}, apitypes.HeaderSession, "brisk-otter")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("renewal of the lapsed lease: %d %s, want 409", rec.Code, rec.Body)
+	}
+	if l := call[apitypes.LockList](e, userSecret, http.MethodGet, "/locks", nil, http.StatusOK).Items; len(l) != 1 || l[0].ID != taken.ID || !l[0].ExpiresAt.Equal(taken.ExpiresAt) {
+		t.Fatalf("locks = %+v, want the new lease as it was", l)
+	}
+	if rec := e.do(agentSecret, http.MethodPost, "/locks/gen/renew", apitypes.RenewLock{TTLSeconds: 120, Lock: taken.ID}, apitypes.HeaderSession, "brisk-otter"); rec.Code != http.StatusOK {
+		t.Fatalf("renewal of the lease named: %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
 func TestInboxCarriesLiveLocksOfTheOrg(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
