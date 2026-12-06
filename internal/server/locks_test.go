@@ -133,6 +133,23 @@ func TestAcquireAgainFromTheSameSessionRenewsWithTheNewPurpose(t *testing.T) {
 	other.problem(t, http.StatusConflict)
 }
 
+// A wrapper that holds a lock around a command asks for exclusive: a second
+// one from the same chat is refused like anyone else's, and the first still
+// holds the lock afterwards.
+func TestExclusiveAcquireIsRefusedToTheHoldingSessionToo(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	first := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "one", Exclusive: true}).created(t)
+
+	e.advance(30 * time.Second)
+	e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "two", Exclusive: true}).problem(t, http.StatusConflict)
+
+	renewed := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "manual renewal"}).created(t)
+	if renewed.ID != first.ID || renewed.Purpose != "manual renewal" {
+		t.Errorf("manual acquire = %+v, want the same lock renewed", renewed)
+	}
+}
+
 func TestExpiredLockIsTakenOverWithExpiredThenAcquiredEvents(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -140,8 +157,8 @@ func TestExpiredLockIsTakenOverWithExpiredThenAcquiredEvents(t *testing.T) {
 
 	e.advance(61 * time.Second)
 	got := e.acquire(agent2Secret, "gen", "calm-heron", apitypes.AcquireLock{Purpose: "new work"}).created(t)
-	if got.ID != first.ID || got.Holder.ID != e.agent2.ID.String() || got.Purpose != "new work" || !got.AcquiredAt.Equal(t0.Add(61*time.Second)) {
-		t.Errorf("takeover = %+v, want the row now held by the second agent", got)
+	if got.ID == first.ID || got.Holder.ID != e.agent2.ID.String() || got.Purpose != "new work" || !got.AcquiredAt.Equal(t0.Add(61*time.Second)) {
+		t.Errorf("takeover = %+v, want a new lease held by the second agent", got)
 	}
 	evs := e.lockEvents()
 	if types := lockEventTypes(evs); !slices.Equal(types, []string{"lock.acquired", "lock.expired", "lock.acquired"}) {
@@ -149,6 +166,9 @@ func TestExpiredLockIsTakenOverWithExpiredThenAcquiredEvents(t *testing.T) {
 	}
 	if evs[1].Actor != e.agent || evs[2].Actor != e.agent2 {
 		t.Errorf("actors = %v then %v, want expired for the old holder and acquired by the new", evs[1].Actor, evs[2].Actor)
+	}
+	if evs[1].Session != domain.UnpromptedSession {
+		t.Errorf("expired event session = %q, want %q so the former holder's inbox shows it", evs[1].Session, domain.UnpromptedSession)
 	}
 	if pl := eventPayload(t, evs[1]); pl["name"] != "gen" || pl["purpose"] != "old work" {
 		t.Errorf("expired payload = %v, want name and the old purpose", pl)
@@ -252,6 +272,59 @@ func TestReleaseRules(t *testing.T) {
 	}
 }
 
+func TestReleaseNamesTheLeaseItMeans(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.lockUsers()
+	first := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "first"}).created(t)
+	if rec := e.do(agentSecret, http.MethodDelete, "/locks/gen", nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("holder releases: %d %s", rec.Code, rec.Body)
+	}
+	second := e.acquire(agent2Secret, "gen", "calm-heron", apitypes.AcquireLock{Purpose: "second"}).created(t)
+	rec := e.do(reviewerSecret, http.MethodDelete, "/locks/gen?force=true&lock="+first.ID, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("release of the first lease while the second is held: %d %s, want 409", rec.Code, rec.Body)
+	}
+	if l := call[apitypes.LockList](e, userSecret, http.MethodGet, "/locks", nil, http.StatusOK).Items; len(l) != 1 || l[0].ID != second.ID {
+		t.Fatalf("locks = %+v, want the second lease untouched", l)
+	}
+	if rec := e.do(reviewerSecret, http.MethodDelete, "/locks/gen?force=true&lock="+second.ID, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("release of the lease named: %d %s, want 204", rec.Code, rec.Body)
+	}
+
+	// A lease that lapsed and was taken over is another lease, though nobody released it.
+	lapsing := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "lapsing", TTLSeconds: 60}).created(t)
+	e.advance(61 * time.Second)
+	taken := e.acquire(agent2Secret, "gen", "calm-heron", apitypes.AcquireLock{Purpose: "taken over"}).created(t)
+	if rec := e.do(reviewerSecret, http.MethodDelete, "/locks/gen?force=true&lock="+lapsing.ID, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("release of the lapsed lease after a takeover: %d %s, want 409", rec.Code, rec.Body)
+	}
+	if l := call[apitypes.LockList](e, userSecret, http.MethodGet, "/locks", nil, http.StatusOK).Items; len(l) != 1 || l[0].ID != taken.ID {
+		t.Fatalf("locks = %+v, want the takeover untouched", l)
+	}
+}
+
+// A lock run paused past its lease must not renew or release the lease the same
+// chat, or another one, took since.
+func TestRenewNamesTheLeaseItMeans(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	e.lockUsers()
+	old := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "first run", TTLSeconds: 60}).created(t)
+	e.advance(61 * time.Second)
+	taken := e.acquire(agentSecret, "gen", "brisk-otter", apitypes.AcquireLock{Purpose: "second run", TTLSeconds: 60}).created(t)
+	rec := e.do(agentSecret, http.MethodPost, "/locks/gen/renew", apitypes.RenewLock{TTLSeconds: 3600, Lock: old.ID}, apitypes.HeaderSession, "brisk-otter")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("renewal of the lapsed lease: %d %s, want 409", rec.Code, rec.Body)
+	}
+	if l := call[apitypes.LockList](e, userSecret, http.MethodGet, "/locks", nil, http.StatusOK).Items; len(l) != 1 || l[0].ID != taken.ID || !l[0].ExpiresAt.Equal(taken.ExpiresAt) {
+		t.Fatalf("locks = %+v, want the new lease as it was", l)
+	}
+	if rec := e.do(agentSecret, http.MethodPost, "/locks/gen/renew", apitypes.RenewLock{TTLSeconds: 120, Lock: taken.ID}, apitypes.HeaderSession, "brisk-otter"); rec.Code != http.StatusOK {
+		t.Fatalf("renewal of the lease named: %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
 func TestInboxCarriesLiveLocksOfTheOrg(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)
@@ -316,6 +389,9 @@ func TestSweeperDeletesExpiredLocksAndEmitsExpired(t *testing.T) {
 	last := evs[len(evs)-1]
 	if last.Type != domain.EventLockExpired || last.Actor != e.agent {
 		t.Fatalf("last event = %s by %v, want lock.expired by the former holder", last.Type, last.Actor)
+	}
+	if last.Session != domain.UnpromptedSession {
+		t.Errorf("last event session = %q, want %q so the former holder's inbox shows it", last.Session, domain.UnpromptedSession)
 	}
 	if pl := eventPayload(t, last); pl["name"] != "short" || pl["purpose"] != "s" || pl["holder"].(map[string]any)["id"] != e.agent.ID.String() {
 		t.Errorf("payload = %v, want name, holder and purpose", pl)

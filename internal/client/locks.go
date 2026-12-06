@@ -22,10 +22,13 @@ func (c *Client) RenewLock(ctx context.Context, name string, in apitypes.RenewLo
 }
 
 // ReleaseLock calls DELETE /locks/{name}. Force releases another actor's lock
-// and needs the reviewer role.
-func (c *Client) ReleaseLock(ctx context.Context, name string, force bool) error {
+// and needs the reviewer role. A non-empty lockID releases only that lease.
+func (c *Client) ReleaseLock(ctx context.Context, name string, force bool, lockID string) error {
 	v := url.Values{}
 	setBool(v, "force", force)
+	if lockID != "" {
+		v.Set("lock", lockID)
+	}
 	return c.do(ctx, http.MethodDelete, withQuery(lockPath(name, ""), v), nil, nil)
 }
 

@@ -100,6 +100,7 @@ func (s *Service) DeletionPreview(ctx context.Context) (apitypes.DeletionPreview
 	}
 	out := apitypes.DeletionPreview{Closes: []apitypes.ClosingOrg{}, BlockedBy: []string{}}
 	err = s.store.WithTx(ctx, func(tx Store) error {
+		out.Closes, out.BlockedBy = []apitypes.ClosingOrg{}, []string{}
 		ms, err := tx.ListMembershipsForActor(ctx, p.Actor)
 		if err != nil {
 			return fmt.Errorf("list memberships: %w", err)

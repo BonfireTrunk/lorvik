@@ -38,10 +38,11 @@ func (r *routes) registerLocks() {
 		}))
 	type releaseIn struct {
 		LockPath
-		Force bool `query:"force" doc:"release another actor's lock (reviewers and above, users only)"`
+		Force bool   `query:"force" doc:"release another actor's lock (reviewers and above, users only)"`
+		Lock  string `query:"lock" doc:"release only if the lock still has this id; 409 when it was released and taken again"`
 	}
 	huma.Register(r.api, operation("release-lock", http.MethodDelete, one, "locks", "Release a lock", http.StatusNoContent),
 		handleEmpty(r, func(ctx context.Context, in *releaseIn) error {
-			return r.svc.ReleaseLock(ctx, in.Name, in.Force)
+			return r.svc.ReleaseLock(ctx, in.Name, in.Force, in.Lock)
 		}))
 }

@@ -6,6 +6,7 @@ import ErrorBanner from '../components/ErrorBanner.vue'
 import { useAction } from '../composables/useAction'
 import { ApiError, api, startGitHubLink } from '../lib/api'
 import { auth, clearSession, setSession, takeHandoff } from '../lib/auth'
+import { returnPath } from '../lib/returnPath'
 import type { SignInOrg } from '../lib/types'
 
 const route = useRoute()
@@ -34,11 +35,7 @@ const expired = ref(false)
 // Set when the person came to pick an org again: the sign-in then asks for the choice even if only one org fits.
 const choose = computed(() => !!route.query.choose)
 
-const next = computed(() =>
-  typeof route.query.next === 'string' && route.query.next.startsWith('/') && !route.query.next.startsWith('//')
-    ? route.query.next
-    : '/',
-)
+const next = computed(() => returnPath(route.query.next))
 
 const callbackError = computed(() => {
   const login = typeof route.query.login === 'string' ? route.query.login : ''
@@ -144,8 +141,8 @@ async function loadSession(): Promise<void> {
   try {
     const me = auth.me ?? (await api.me())
     signedInAs.value = { name: me.user?.name || me.user?.login || me.agent?.name || me.actor.id, canLink: !!me.user }
-  } catch (e) {
-    if (e instanceof ApiError && e.status === 401) clearSession()
+  } catch {
+    // a 401 already ended the session (api.ts); another failure leaves the page as it is
   }
 }
 

@@ -33,9 +33,14 @@ WHERE project_id = @project_id GROUP BY status;
 
 -- name: CountOpenQuestionsBy :one
 SELECT count(*)::bigint FROM cards
-WHERE project_id = @project_id AND kind = @question_kind AND status >= 0
+WHERE project_id = ANY(@project_ids::bigint[]) AND kind = @question_kind AND status >= 0
   AND created_by_kind = @created_by_kind AND created_by_id = @created_by_id;
 
 -- name: CountOpenQuestions :one
 SELECT count(*)::bigint FROM cards
-WHERE project_id = @project_id AND kind = @question_kind AND status >= 0;
+WHERE project_id = ANY(@project_ids::bigint[]) AND kind = @question_kind AND status >= 0;
+
+-- name: LockProject :one
+-- Taken before a project is read for an edit, so two edits apply one after
+-- the other, each to what the first wrote.
+SELECT * FROM projects WHERE id = @id FOR UPDATE;

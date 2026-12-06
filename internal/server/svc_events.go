@@ -174,6 +174,9 @@ func (s *Service) Inbox(ctx context.Context, projectSlug, chatSlug, cursor strin
 	}
 	now := s.now()
 	claims = slices.DeleteFunc(claims, func(cl domain.Claim) bool { return cl.Expired(now) })
+	if claims, err = s.readableClaims(ctx, p, claims); err != nil {
+		return apitypes.Inbox{}, err
+	}
 	scope, err := s.chatScope(ctx, p, chatSlug)
 	if err != nil {
 		return apitypes.Inbox{}, err
@@ -520,23 +523,20 @@ func (s *Service) openQuestions(ctx context.Context, p Principal) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	total := 0
-	for _, proj := range projects {
-		if !p.IsAgent() {
-			counts, cerr := s.store.CountCards(ctx, proj.ID)
-			if cerr != nil {
-				return 0, fmt.Errorf("count cards: %w", cerr)
-			}
-			total += counts.OpenQuestions
-			continue
-		}
-		n, cerr := s.store.CountOpenQuestionsBy(ctx, proj.ID, p.Actor)
-		if cerr != nil {
-			return 0, fmt.Errorf("count questions: %w", cerr)
-		}
-		total += n
+	ids := make([]domain.ID, len(projects))
+	for i, proj := range projects {
+		ids[i] = proj.ID
 	}
-	return total, nil
+	var n int
+	if p.IsAgent() {
+		n, err = s.store.CountOpenQuestionsBy(ctx, ids, p.Actor)
+	} else {
+		n, err = s.store.CountOpenQuestions(ctx, ids)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("count questions: %w", err)
+	}
+	return n, nil
 }
 
 // StreamStart is the position a stream opens at, with the caller and the

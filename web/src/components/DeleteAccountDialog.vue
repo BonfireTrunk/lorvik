@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { useAction } from '../composables/useAction'
 import { useModalDialog } from '../composables/useModalDialog'
 import { api } from '../lib/api'
+import { auth } from '../lib/auth'
 import type { DeletionPreview } from '../lib/types'
 import { leaveDeletedAccount } from '../router'
 import ErrorBanner from './ErrorBanner.vue'
@@ -39,13 +40,14 @@ function count(n: number, one: string): string {
 
 async function submit(): Promise<void> {
   if (!matches.value || !ready.value) return
+  const who = auth.who
   const ok = await run(() => api.deleteMe(props.login, props.secret))
   if (!ok) return
   emit('deleted')
   // A sign-in token lives in the choice screen's memory only, and that screen is already the sign-in page;
   // a stored session, if any, is someone else's.
   if (props.secret) await router.replace({ path: '/login', query: { notice: 'deleted' } })
-  else leaveDeletedAccount()
+  else leaveDeletedAccount(who)
 }
 
 const { dialog: dlg, dialogEvents } = useModalDialog(() => emit('close'))

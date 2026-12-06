@@ -51,7 +51,10 @@ forgotten.
   oldest   read from the very beginning
   <id>     read events after this event id or position
 Passing --project narrows the listing to one project and never advances the
-cursor, because events from other projects would be skipped unseen.
+cursor, because events from other projects would be skipped unseen; it cannot
+be combined with --from now, which exists to move the cursor, and neither can
+--peek. The cursor moves only after the listing was written to stdout; when
+that fails, the command fails and the same events come again.
 
 With -Q and nothing new, inbox prints nothing at all, which keeps hook output
 out of an agent's context when there is nothing to say.
@@ -91,9 +94,8 @@ Examples:
 			if follow && from != "" {
 				return cmdutil.Usagef("--follow reads from the stored cursor; drop --from")
 			}
-			c, err := a.client()
-			if err != nil {
-				return err
+			if from == "now" && (a.project != "" || peek) {
+				return cmdutil.Usagef("--from now sets the stored cursor, so it cannot be combined with --project or --peek, which never move it")
 			}
 			ctx := cmd.Context()
 			if follow {
@@ -106,7 +108,19 @@ Examples:
 						cancel()
 					}()
 				}
+				a.ctx = ctx
+				c, err := a.followClient(ctx)
+				if err != nil {
+					if ctx.Err() != nil {
+						return nil
+					}
+					return err
+				}
 				return a.followInbox(ctx, c, limit, once)
+			}
+			c, err := a.client()
+			if err != nil {
+				return err
 			}
 			if from == "now" {
 				return a.inboxHead(ctx, c)
@@ -134,16 +148,21 @@ Examples:
 				return err
 			}
 			store := !peek && a.project == "" && in.Cursor != "" && in.Cursor != cursor
-			if store {
-				if err := a.saveCursor(in.Cursor); err != nil {
+			if !a.quiet || a.asJSON || len(in.Events) > 0 {
+				a.resolve(ctx, inboxActors(in)...)
+				err := a.deliver(func() error {
+					return a.emit(in, func(p *cmdutil.Printer) { printInbox(p, in) })
+				})
+				if err != nil {
 					return err
 				}
 			}
-			if a.quiet && !a.asJSON && len(in.Events) == 0 {
-				return nil
+			// The cursor moves only once the events are out: a closed pipe or
+			// a full disk leaves them unread, to be listed again.
+			if store {
+				return a.saveCursor(in.Cursor)
 			}
-			a.resolve(ctx, inboxActors(in)...)
-			return a.emit(in, func(p *cmdutil.Printer) { printInbox(p, in) })
+			return nil
 		},
 	}
 	f := cmd.Flags()

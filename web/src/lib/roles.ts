@@ -13,11 +13,14 @@ export function atLeast(have: string | undefined, need: Role): boolean {
   return (RANK[have ?? ''] ?? 0) >= (RANK[need] ?? Infinity)
 }
 
-/** The viewer's effective role in a project: the higher of the project role and the org role. */
+/**
+ * The viewer's effective role in a project, as the server lists it: it already weighs the org role against the project
+ * role, and in a private project the org role does not count. The org role stands in only for a project the list does
+ * not carry a role for.
+ */
 function roleIn(slug: string | undefined): string {
-  const org = auth.me?.role ?? ''
-  const proj = slug ? (projects.list.find((p) => p.slug === slug)?.role ?? '') : ''
-  return (RANK[proj] ?? 0) >= (RANK[org] ?? 0) ? proj : org
+  const proj = slug ? projects.list.find((p) => p.slug === slug)?.role : undefined
+  return proj ?? auth.me?.role ?? ''
 }
 
 export function canIn(slug: string | undefined, need: Role): boolean {

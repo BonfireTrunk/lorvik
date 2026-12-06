@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import * as cache from '../lib/cardCache'
 import { aloneGroup, mapMode } from '../lib/map/collapse'
 import type { MapFilters, MapSource } from '../lib/map/types'
@@ -43,7 +43,9 @@ export function useMapData(slug: () => string, filters: () => MapFilters) {
     total: mode.value === 'collapsed' ? 0 : cache.countOf(slug(), statuses()),
   }))
   let generation = 0
-  let working = false
+  // The generation whose reads `addAll` is running, so a newer generation is never taken for busy by an older one.
+  let workingFor = -1
+  let disposed = false
 
   /** The boxes whose cards the current mode draws. */
   function wantedGroups(): cache.GroupRead[] {
@@ -75,6 +77,16 @@ export function useMapData(slug: () => string, filters: () => MapFilters) {
     },
   )
 
+  /**
+   * The one sequence of every read: the counts decide the mode, so they come first, and a failed read of them keeps its
+   * error. Cards are read only if no newer operation began meanwhile, so none are read under another project's mode.
+   */
+  async function readCounted(project: string, mine: number): Promise<void> {
+    await cache.readTotal(project)
+    if (mine !== generation || disposed) return
+    await readFor(project)
+  }
+
   /** Reads what the current mode draws that the cache does not hold complete and fresh. */
   async function readFor(project: string): Promise<void> {
     const f = filters()
@@ -101,9 +113,7 @@ export function useMapData(slug: () => string, filters: () => MapFilters) {
     fetching.value = true
     error.value = null
     try {
-      // The counts decide the mode, so they come before anything else.
-      await cache.readTotal(project)
-      await readFor(project)
+      await readCounted(project, mine)
     } catch (e) {
       if (mine === generation) error.value = e
     } finally {
@@ -120,35 +130,44 @@ export function useMapData(slug: () => string, filters: () => MapFilters) {
     const mine = generation
     fetching.value = true
     try {
-      await readFor(project)
+      await readCounted(project, mine)
       if (mine === generation) error.value = null
     } catch (e) {
       if (mine === generation) error.value = e
       throw e
     } finally {
-      fetching.value = false
+      if (mine === generation) fetching.value = false
     }
   }
 
   function ensure(): void {
-    void addAll()
+    if (!disposed) void addAll()
   }
 
   async function addAll(): Promise<void> {
-    if (working || fetching.value) return
-    working = true
+    const mine = generation
+    if (workingFor === mine || fetching.value) return
+    workingFor = mine
     try {
       for (;;) {
         const project = slug()
-        if (!lacking(project) || fetching.value) break
+        if (mine !== generation || !lacking(project) || fetching.value) break
         await addMissing(project)
       }
     } catch {
       // addMissing already put the failure in `error`; stop instead of retrying in a loop.
     } finally {
-      working = false
+      if (workingFor === mine) workingFor = -1
+      // A newer generation asked while this one was busy: it is served now.
+      if (mine !== generation) ensure()
     }
   }
+
+  // Leaving the map ends its generation: nothing more is read for it, the loop above included.
+  onScopeDispose(() => {
+    disposed = true
+    generation++
+  })
 
   watch(() => [mode.value, statuses().join(), filters().open.join(), aloneGroup(filters())], ensure)
 

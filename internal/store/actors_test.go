@@ -1023,3 +1023,68 @@ func TestCountOrgPeopleAndContents(t *testing.T) {
 		t.Errorf("contents = %d projects, %d cards, %v; want 1 besides the global project, and 2 cards", projects, cards, err)
 	}
 }
+
+func TestWithdrawInvitationsAndTheListOfOpenOnes(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	sender := e.user.ID
+	invite := func(login string, role domain.Role, sentBy *domain.ID, at time.Time) domain.ActorRef {
+		t.Helper()
+		u, err := e.st.CreateUser(ctx, domain.User{ID: gen.New(), Login: login, Name: login, Status: domain.RecordActive, CreatedAt: t0, UpdatedAt: t0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.PutMembership(ctx, domain.Membership{OrgID: e.org.ID, Actor: u.Ref(), Role: role, Status: domain.RecordPending, GrantedBy: sentBy, CreatedAt: t0, UpdatedAt: at}); err != nil {
+			t.Fatal(err)
+		}
+		return u.Ref()
+	}
+	other := gen.New()
+	reviewer := invite("rev", domain.RoleReviewer, &sender, t0.Add(2*time.Hour))
+	admin := invite("adm", domain.RoleAdmin, &sender, t0.Add(2*time.Hour))
+	old := invite("old", domain.RoleViewer, &sender, t0)
+	theirs := invite("theirs", domain.RoleViewer, &other, t0.Add(2*time.Hour))
+	request := invite("asked", domain.RoleViewer, nil, t0)
+
+	listed := func(f query.MemberFilter) []domain.ActorRef {
+		t.Helper()
+		f.All = true
+		ms, _, err := e.st.ListMemberships(ctx, e.org.ID, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []domain.ActorRef
+		for _, m := range ms {
+			out = append(out, m.Actor)
+		}
+		return out
+	}
+	got := listed(query.MemberFilter{InvitationsSentAfter: t0.Add(time.Hour)})
+	if slices.Contains(got, old) || !slices.Contains(got, reviewer) || !slices.Contains(got, request) {
+		t.Errorf("listed with a cutoff = %v, want the old invitation left out and the request kept", got)
+	}
+
+	if err := e.st.WithdrawInvitations(ctx, e.org.ID, sender, domain.RoleReviewer, t0.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	status := func(a domain.ActorRef) domain.RecordStatus {
+		m, err := e.st.GetMembership(ctx, e.org.ID, a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m.Status
+	}
+	for a, want := range map[domain.ActorRef]domain.RecordStatus{
+		admin: domain.RecordRemoved, reviewer: domain.RecordPending, old: domain.RecordPending, theirs: domain.RecordPending, request: domain.RecordPending,
+	} {
+		if got := status(a); got != want {
+			t.Errorf("status of %v after withdrawing above reviewer = %v, want %v", a, got, want)
+		}
+	}
+	if err := e.st.WithdrawInvitations(ctx, e.org.ID, sender, 0, t0.Add(3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if status(reviewer) != domain.RecordRemoved || status(old) != domain.RecordRemoved || status(theirs) != domain.RecordPending || status(request) != domain.RecordPending {
+		t.Error("withdrawing all of one sender's invitations must keep other senders' invitations and requests")
+	}
+}

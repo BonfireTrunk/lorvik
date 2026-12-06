@@ -10,12 +10,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/pressly/goose/v3/lock"
 
+	"github.com/BonfireTrunk/lorvik/internal/domain"
 	"github.com/BonfireTrunk/lorvik/internal/store/sqlcgen"
 )
 
@@ -35,6 +37,13 @@ type Store struct {
 
 // Open connects to Postgres and verifies the connection.
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
+	return OpenWith(ctx, databaseURL, nil)
+}
+
+// OpenWith is Open with a last say over the parsed pool configuration, which
+// tests use to name their connections and size their pool whatever the
+// connection string says.
+func OpenWith(ctx context.Context, databaseURL string, adjust func(*pgxpool.Config)) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse database url: %w", err)
@@ -53,6 +62,9 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 			Codec: &pgtype.TimestamptzCodec{ScanLocation: time.UTC},
 		})
 		return nil
+	}
+	if adjust != nil {
+		adjust(cfg)
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -80,13 +92,67 @@ func (s *Store) Ping(ctx context.Context) error {
 	return nil
 }
 
+// txAttempts is how often the outermost WithTx runs its function when the
+// database picks it as a deadlock victim or it reports domain.ErrRowsMoved.
+const txAttempts = 3
+
 // WithTx runs fn in a transaction, committing when fn returns nil and rolling
 // back otherwise. Called on a transaction-scoped Store it reuses that
 // transaction.
+//
+// The outermost call runs fn again, in a new transaction, up to txAttempts
+// times in all, when Postgres aborts it for a deadlock (40P01) or fn returns
+// domain.ErrRowsMoved. So fn must be safe to run twice: it assigns what it
+// returns to the caller instead of adding to it, and does nothing outside the
+// transaction. The last failure is returned as a version conflict.
 func (s *Store) WithTx(ctx context.Context, fn func(tx *Store) error) error {
 	if s.inTx {
 		return fn(s)
 	}
+	return retrying(ctx, func() error { return s.runTx(ctx, fn) })
+}
+
+// retrying runs once until it succeeds or fails for a reason other than a
+// deadlock or domain.ErrRowsMoved, at most txAttempts times. The last
+// failure is a version conflict. A context that ends during the pause
+// between two attempts is the error.
+func retrying(ctx context.Context, once func() error) error {
+	var err error
+	for attempt := 1; attempt <= txAttempts; attempt++ {
+		if err = once(); !retryable(err) {
+			return err
+		}
+		if attempt < txAttempts {
+			// A short, growing pause so the two victims of a deadlock do not
+			// start over in step.
+			t := time.NewTimer(time.Duration(attempt) * 10 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return ctx.Err()
+			case <-t.C:
+			}
+		}
+	}
+	if errors.Is(err, domain.ErrRowsMoved) {
+		return err
+	}
+	return fmt.Errorf("deadlock detected, nothing was changed: %w", domain.ErrVersionConflict)
+}
+
+// retryable reports whether a failed transaction is to run again.
+func retryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, domain.ErrRowsMoved) {
+		return true
+	}
+	pgErr, ok := errors.AsType[*pgconn.PgError](err)
+	return ok && pgErr.Code == pgDeadlock
+}
+
+func (s *Store) runTx(ctx context.Context, fn func(tx *Store) error) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)

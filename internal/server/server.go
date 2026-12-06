@@ -70,6 +70,7 @@ func New(d Deps) (*Server, error) {
 			svc.limits.share(d.Counters)
 		}
 		if d.Config.GitHubEnabled() {
+			warnWithoutPublicURL(d.Config, d.Logger)
 			svc.github = newGitHubClient(d.Config.GitHubClientID, d.Config.GitHubClientSecret, githubWebURL, githubAPIURL, githubHTTPClient(), svc.now, svc.logger)
 		}
 	}
@@ -84,6 +85,7 @@ func New(d Deps) (*Server, error) {
 	mux.Handle("/", ui)
 
 	var h http.Handler = mux
+	h = securityHeaders(d.Config.PublicURL, h)
 	h = requestLogger(d.Logger)(h)
 	h = requestID(h)
 
@@ -94,6 +96,19 @@ func New(d Deps) (*Server, error) {
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}, svc: svc, d: d}, nil
+}
+
+// warnWithoutPublicURL tells the operator that GitHub sign-in works out its
+// callback address and the cookies' Secure flag from the Host and
+// X-Forwarded-Proto headers of each request when LORVIK_PUBLIC_URL is unset.
+// Behind a proxy that does not set X-Forwarded-Proto that gives plain http
+// cookies, the handoff cookie that carries a token among them. A server on
+// localhost needs no URL, so this warns and does not refuse.
+func warnWithoutPublicURL(cfg config.Server, logger *slog.Logger) {
+	if cfg.PublicURL != "" {
+		return
+	}
+	logger.Warn(config.Prefix + "PUBLIC_URL is not set while GitHub sign-in is on: the callback address and the cookies' Secure flag come from each request's Host and X-Forwarded-Proto headers; set it to the address people use (for example https://lorvik.example.com) unless the server is only reached on localhost")
 }
 
 // Handler is the full HTTP handler, for tests.

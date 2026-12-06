@@ -81,6 +81,7 @@ lock.released            ana force-released claude-code (agent)'s lock deploy
 lock.expired             claude-code (agent)'s lock deploy expired
 token.rotated            ana's token lvk_u_ab12cd was rotated
 token.reuse_detected     a rotated token of ana (lvk_u_ab12cd) was used again and has been revoked
+token.reuse_detected     a rotated token of ana (lvk_u_ab12cd) was used again and has been revoked, with the 2 token(s) that replaced it; sign in again where a token stopped working
 identity.linked          ana linked GitHub account ana-gh to their account
 identity.unlinked        ana unlinked GitHub account ana-gh from their account
 identity.signin_failed   a wrong password was entered for ana's login

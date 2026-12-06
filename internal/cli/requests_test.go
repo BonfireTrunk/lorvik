@@ -45,6 +45,8 @@ func TestRequestShapes(t *testing.T) {
 			[]string{"GET /api/v1/notes/arch?project=web"}, ""},
 		{"note show by id needs no project", []string{"note", "show", "106666050296328877"}, versioned,
 			[]string{"GET /api/v1/notes/106666050296328877"}, ""},
+		{"note show by a long numeric slug sends the project", []string{"-p", "web", "note", "show", "106666050296328877"}, versioned,
+			[]string{"GET /api/v1/notes/106666050296328877?project=web"}, ""},
 		{"note show global", []string{"-p", "global", "note", "show", "arch"}, versioned,
 			[]string{"GET /api/v1/notes/arch?project=global"}, ""},
 		{"note show version", []string{"-p", "web", "note", "show", "arch", "--version", "2"}, versioned,

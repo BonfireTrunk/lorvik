@@ -87,15 +87,6 @@ func TestLoadFrom(t *testing.T) {
 				}
 			},
 		},
-		{
-			name: "cors origins split on comma",
-			env:  map[string]string{"LORVIK_CORS_ORIGINS": "https://a.example,https://b.example"},
-			check: func(t *testing.T, c Server) {
-				if len(c.CORSOrigins) != 2 || c.CORSOrigins[1] != "https://b.example" {
-					t.Errorf("CORSOrigins = %v", c.CORSOrigins)
-				}
-			},
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

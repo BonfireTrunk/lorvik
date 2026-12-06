@@ -116,9 +116,17 @@ func (s *Service) openOrgs(ctx context.Context, st Store, actor domain.ActorRef)
 		if err != nil {
 			return nil, fmt.Errorf("load org: %w", err)
 		}
-		if org.Status.Alive() {
-			out = append(out, openOrg{org: org, m: m})
+		if !org.Status.Alive() {
+			continue
 		}
+		if m.Invited() {
+			if open, err := s.invitationOpen(ctx, st, m, s.now()); err != nil {
+				return nil, err
+			} else if !open {
+				continue
+			}
+		}
+		out = append(out, openOrg{org: org, m: m})
 	}
 	slices.SortFunc(out, func(a, b openOrg) int {
 		return cmp.Or(cmp.Compare(strings.ToLower(a.org.Name), strings.ToLower(b.org.Name)), cmp.Compare(a.org.ID, b.org.ID))
@@ -174,9 +182,14 @@ func (s *Service) enter(ctx context.Context, tx Store, u domain.User, org domain
 		return signInResult{}, fmt.Errorf("load membership: %w", err)
 	}
 	found := err == nil
+	if found && m.Invited() {
+		if found, err = s.invitationOpen(ctx, tx, m, now); err != nil {
+			return signInResult{}, err
+		}
+	}
 	switch {
 	case found && m.Status.Alive():
-	case found && m.Status == domain.RecordPending && m.GrantedBy != nil:
+	case found && m.Invited():
 		if !ask.Picked {
 			return s.choice(ctx, tx, u, now)
 		}

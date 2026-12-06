@@ -228,6 +228,41 @@ func (q *Queries) DeleteClaim(ctx context.Context, cardID int64) error {
 	return err
 }
 
+const extendClaim = `-- name: ExtendClaim :execrows
+UPDATE claims SET expires_at = $1, lease_seconds = $2
+WHERE card_id = $3 AND actor_kind = $4 AND actor_id = $5
+  AND session = $6 AND created_at = $7
+`
+
+type ExtendClaimParams struct {
+	ExpiresAt    time.Time `db:"expires_at"`
+	LeaseSeconds *int32    `db:"lease_seconds"`
+	CardID       int64     `db:"card_id"`
+	ActorKind    int16     `db:"actor_kind"`
+	ActorID      int64     `db:"actor_id"`
+	Session      string    `db:"session"`
+	CreatedAt    time.Time `db:"created_at"`
+}
+
+// Moves the end of a claim the caller observed: the same holder, session and
+// acquisition. A claim released or taken over since matches no row, and
+// nothing is inserted.
+func (q *Queries) ExtendClaim(ctx context.Context, arg ExtendClaimParams) (int64, error) {
+	result, err := q.db.Exec(ctx, extendClaim,
+		arg.ExpiresAt,
+		arg.LeaseSeconds,
+		arg.CardID,
+		arg.ActorKind,
+		arg.ActorID,
+		arg.Session,
+		arg.CreatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getCard = `-- name: GetCard :one
 SELECT id, org_id, project_id, number, parent_id, kind, status, drop_reason, priority, created_by_kind, created_by_id, assignee_kind, assignee_id, answer_relayed, for_person, answered_by_kind, answered_by_id, answered_at, behalf_user_id, behalf_agent_id, behalf_kept_at, closed_at, folded_by_kind, folded_by_id, folded_at, version, page_bytes, created_at, updated_at, title, body, question_choices, answer, behalf_reason, behalf_session, branch, lane, folded_into, closing_note FROM cards WHERE id = $1
 `
@@ -959,6 +994,41 @@ func (q *Queries) ListClaimsByActor(ctx context.Context, arg ListClaimsByActorPa
 	return items, nil
 }
 
+const listClaimsByProject = `-- name: ListClaimsByProject :many
+SELECT card_id, org_id, project_id, actor_kind, actor_id, session, expires_at, created_at, lease_seconds, ending_announced_for FROM claims WHERE project_id = $1 ORDER BY card_id
+`
+
+func (q *Queries) ListClaimsByProject(ctx context.Context, projectID int64) ([]Claim, error) {
+	rows, err := q.db.Query(ctx, listClaimsByProject, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Claim
+	for rows.Next() {
+		var i Claim
+		if err := rows.Scan(
+			&i.CardID,
+			&i.OrgID,
+			&i.ProjectID,
+			&i.ActorKind,
+			&i.ActorID,
+			&i.Session,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.LeaseSeconds,
+			&i.EndingAnnouncedFor,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listComments = `-- name: ListComments :many
 SELECT id, card_id, actor_kind, actor_id, body FROM comments
 WHERE card_id = $1 AND ($2::bigint = 0 OR id < $2::bigint)
@@ -1301,6 +1371,59 @@ func (q *Queries) ListReplies(ctx context.Context, arg ListRepliesParams) ([]Lis
 	return items, nil
 }
 
+const lockCard = `-- name: LockCard :one
+SELECT id, org_id, project_id, number, parent_id, kind, status, drop_reason, priority, created_by_kind, created_by_id, assignee_kind, assignee_id, answer_relayed, for_person, answered_by_kind, answered_by_id, answered_at, behalf_user_id, behalf_agent_id, behalf_kept_at, closed_at, folded_by_kind, folded_by_id, folded_at, version, page_bytes, created_at, updated_at, title, body, question_choices, answer, behalf_reason, behalf_session, branch, lane, folded_into, closing_note FROM cards WHERE id = $1 FOR UPDATE
+`
+
+// Takes the row lock a write would, and reads the row as committed at that
+// moment: a request that locked the card sees every change committed before it.
+func (q *Queries) LockCard(ctx context.Context, id int64) (Card, error) {
+	row := q.db.QueryRow(ctx, lockCard, id)
+	var i Card
+	err := row.Scan(
+		&i.ID,
+		&i.OrgID,
+		&i.ProjectID,
+		&i.Number,
+		&i.ParentID,
+		&i.Kind,
+		&i.Status,
+		&i.DropReason,
+		&i.Priority,
+		&i.CreatedByKind,
+		&i.CreatedByID,
+		&i.AssigneeKind,
+		&i.AssigneeID,
+		&i.AnswerRelayed,
+		&i.ForPerson,
+		&i.AnsweredByKind,
+		&i.AnsweredByID,
+		&i.AnsweredAt,
+		&i.BehalfUserID,
+		&i.BehalfAgentID,
+		&i.BehalfKeptAt,
+		&i.ClosedAt,
+		&i.FoldedByKind,
+		&i.FoldedByID,
+		&i.FoldedAt,
+		&i.Version,
+		&i.PageBytes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Title,
+		&i.Body,
+		&i.QuestionChoices,
+		&i.Answer,
+		&i.BehalfReason,
+		&i.BehalfSession,
+		&i.Branch,
+		&i.Lane,
+		&i.FoldedInto,
+		&i.ClosingNote,
+	)
+	return i, err
+}
+
 const lockExpiredClaim = `-- name: LockExpiredClaim :one
 SELECT card_id, org_id, project_id, actor_kind, actor_id, session, expires_at, created_at, lease_seconds, ending_announced_for FROM claims WHERE card_id = $1 AND expires_at <= $2::timestamptz FOR UPDATE
 `
@@ -1310,9 +1433,9 @@ type LockExpiredClaimParams struct {
 	Before time.Time `db:"before"`
 }
 
-// The lock is taken before the card is written, the order every claim path
-// uses (claim row, then card row). Under the lock the expiry is checked
-// again: a claim renewed, released or retaken meanwhile is not returned.
+// The caller has locked the card first (see internal/server/lockorder.go).
+// Under this lock the expiry is checked again: a claim renewed, released or
+// retaken meanwhile is not returned.
 func (q *Queries) LockExpiredClaim(ctx context.Context, arg LockExpiredClaimParams) (Claim, error) {
 	row := q.db.QueryRow(ctx, lockExpiredClaim, arg.CardID, arg.Before)
 	var i Claim

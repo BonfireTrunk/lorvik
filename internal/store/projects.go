@@ -32,6 +32,16 @@ func (s *Store) GetProject(ctx context.Context, id domain.ID) (domain.Project, e
 	return projectFromRow(row), nil
 }
 
+// LockProject takes the project's row lock until the transaction ends and
+// returns the project as committed now.
+func (s *Store) LockProject(ctx context.Context, id domain.ID) (domain.Project, error) {
+	row, err := s.q.LockProject(ctx, int64(id))
+	if err != nil {
+		return domain.Project{}, wrap("lock project", err)
+	}
+	return projectFromRow(row), nil
+}
+
 // GetProjectBySlug resolves a slug within an org.
 func (s *Store) GetProjectBySlug(ctx context.Context, orgID domain.ID, slug string) (domain.Project, error) {
 	row, err := s.q.GetProjectBySlug(ctx, sqlcgen.GetProjectBySlugParams{OrgID: int64(orgID), Slug: slug})
@@ -76,17 +86,27 @@ func (s *Store) CountCards(ctx context.Context, projectID domain.ID) (query.Card
 	for _, r := range rows {
 		out.ByStatus[domain.Status(r.Status)] = int(r.N)
 	}
-	n, err := s.q.CountOpenQuestions(ctx, sqlcgen.CountOpenQuestionsParams{ProjectID: int64(projectID), QuestionKind: int16(domain.KindQuestion)})
+	n, err := s.CountOpenQuestions(ctx, []domain.ID{projectID})
 	if err != nil {
-		return query.CardCounts{}, wrap(op, err)
+		return query.CardCounts{}, err
 	}
-	out.OpenQuestions = int(n)
+	out.OpenQuestions = n
 	return out, nil
 }
 
-// CountOpenQuestionsBy counts the open questions the actor asked in the project.
-func (s *Store) CountOpenQuestionsBy(ctx context.Context, projectID domain.ID, actor domain.ActorRef) (int, error) {
-	n, err := s.q.CountOpenQuestionsBy(ctx, sqlcgen.CountOpenQuestionsByParams{ProjectID: int64(projectID),
+// CountOpenQuestions counts the open questions of the projects together.
+func (s *Store) CountOpenQuestions(ctx context.Context, projectIDs []domain.ID) (int, error) {
+	n, err := s.q.CountOpenQuestions(ctx, sqlcgen.CountOpenQuestionsParams{ProjectIds: ids(projectIDs), QuestionKind: int16(domain.KindQuestion)})
+	if err != nil {
+		return 0, wrap("count open questions", err)
+	}
+	return int(n), nil
+}
+
+// CountOpenQuestionsBy counts the open questions the actor asked in the
+// projects together.
+func (s *Store) CountOpenQuestionsBy(ctx context.Context, projectIDs []domain.ID, actor domain.ActorRef) (int, error) {
+	n, err := s.q.CountOpenQuestionsBy(ctx, sqlcgen.CountOpenQuestionsByParams{ProjectIds: ids(projectIDs),
 		QuestionKind: int16(domain.KindQuestion), CreatedByKind: int16(actor.Kind), CreatedByID: int64(actor.ID)})
 	if err != nil {
 		return 0, wrap("count open questions by actor", err)

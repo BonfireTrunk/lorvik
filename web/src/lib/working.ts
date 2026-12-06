@@ -11,9 +11,10 @@ export const working = reactive<{ claims: LiveClaim[]; loaded: boolean; now: num
 })
 
 export async function loadWorking(): Promise<void> {
-  const token = auth.token
+  // A list read for a session that has ended is dropped; a rotation of the token does not end the session.
+  const session = auth.session
   const claims = await allPages((cursor) => api.liveClaims(cursor))
-  if (token !== auth.token) return
+  if (session !== auth.session) return
   working.claims = claims
   working.now = Date.now()
   working.loaded = true

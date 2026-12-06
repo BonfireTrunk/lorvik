@@ -171,3 +171,38 @@ func TestBootstrapRefusesWhenAnOrgExists(t *testing.T) {
 		t.Fatalf("err = %v, users = %d, orgs = %d; want a refusal and nothing created", err, len(st.users), len(st.orgs))
 	}
 }
+
+// retryStore runs a transaction again after it fails, as Store.WithTx does for
+// a deadlock, and makes the first user write fail the way a store does: with
+// the zero value and an error.
+type retryStore struct {
+	bootstrapStore
+	failed bool
+}
+
+func (s *retryStore) WithTx(_ context.Context, fn func(server.Store) error) error {
+	if err := fn(s); err != nil {
+		return fn(s)
+	}
+	return nil
+}
+
+func (s *retryStore) CreateUser(ctx context.Context, u domain.User) (domain.User, error) {
+	if !s.failed {
+		s.failed = true
+		return domain.User{}, errors.New("deadlock detected")
+	}
+	return s.bootstrapStore.CreateUser(ctx, u)
+}
+
+func TestBootstrapRunAgainAfterAFailedUserWriteStartsFromTheInput(t *testing.T) {
+	t.Parallel()
+	st := &retryStore{}
+	ids, _ := domain.NewIDGen(1, time.Now)
+	if _, err := bootstrap(newTestCmd(t), st, ids, bootstrapOpts{OrgName: "Acme", Login: "Ada"}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.users) != 1 || st.users[0].ID == 0 || st.users[0].Login != "Ada" {
+		t.Errorf("users = %+v, want the second attempt to create the user from the original input", st.users)
+	}
+}

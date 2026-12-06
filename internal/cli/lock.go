@@ -120,7 +120,7 @@ Example:
 			if err != nil {
 				return err
 			}
-			if err := c.ReleaseLock(cmd.Context(), args[0], force); err != nil {
+			if err := c.ReleaseLock(cmd.Context(), args[0], force, ""); err != nil {
 				return err
 			}
 			return a.emit(releasedView{Name: args[0], Released: true}, func(p *cmdutil.Printer) { p.Line("released %s", args[0]) })
@@ -184,7 +184,9 @@ other agents may already think the lock is free. Otherwise lorvik exits with
 the command's exit code. The command keeps stdin, stdout and stderr, and
 nothing else is printed on stdout. A SIGINT or SIGTERM to lorvik is forwarded
 to the command, then the lock is released. The -- before the command is
-required.
+required. A second 'lock run' of the same name from the same chat is refused
+like any other holder's (exit 4, or it waits with --wait), where 'lorvik lock'
+from that chat renews the lease.
 
 Example:
   lorvik lock run schema -m "regenerating sqlc" -- task generate`,
@@ -201,6 +203,7 @@ Example:
 			if err != nil {
 				return err
 			}
+			in.Exclusive = true
 			c, err := a.client()
 			if err != nil {
 				return err
@@ -254,7 +257,10 @@ func cmp0(d, def time.Duration) time.Duration {
 // a SIGINT to lorvik, so an interrupt is forwarded to the command and the lock
 // is released afterwards instead of being treated as lost.
 func (a *app) runLocked(ctx context.Context, c *client.Client, name string, in apitypes.AcquireLock, ttl time.Duration, wait bool, argv []string) error {
-	if _, err := a.acquireLock(ctx, c, name, in, wait); err != nil {
+	// Renewals and the release name this lease: after a pause longer than the
+	// lease, someone else's lock of the same name is left alone.
+	held, err := a.acquireLock(ctx, c, name, in, wait)
+	if err != nil {
 		return err
 	}
 	base := context.WithoutCancel(ctx)
@@ -264,7 +270,7 @@ func (a *app) runLocked(ctx context.Context, c *client.Client, name string, in a
 	release := func() error {
 		rctx, cancel := context.WithTimeout(base, lockCallTimeout)
 		defer cancel()
-		return c.ReleaseLock(rctx, name, false)
+		return c.ReleaseLock(rctx, name, false, held.ID)
 	}
 
 	proc := exec.CommandContext(runCtx, argv[0], argv[1:]...)
@@ -302,7 +308,7 @@ func (a *app) runLocked(ctx context.Context, c *client.Client, name string, in a
 				_ = signalProcessGroup(proc, sig)
 			case <-tick.C:
 				rctx, cancel := context.WithTimeout(base, lockCallTimeout)
-				_, err := c.RenewLock(rctx, name, apitypes.RenewLock{TTLSeconds: in.TTLSeconds})
+				_, err := c.RenewLock(rctx, name, apitypes.RenewLock{TTLSeconds: in.TTLSeconds, Lock: held.ID})
 				cancel()
 				if err != nil {
 					mu.Lock()
@@ -323,7 +329,9 @@ func (a *app) runLocked(ctx context.Context, c *client.Client, name string, in a
 	lostErr := lost
 	mu.Unlock()
 	if lostErr != nil {
-		return &cmdutil.ExitError{Code: cmdutil.ExitConflict, Err: fmt.Errorf("lock %s lost: %w; command killed", name, lostErr)}
+		// Text, not a wrapped error: the error printer shows a wrapped server answer alone, and
+		// the person must read that the command was killed.
+		return &cmdutil.ExitError{Code: cmdutil.ExitConflict, Err: fmt.Errorf("lock %s lost: %s; command killed", name, lostErr.Error())}
 	}
 	if rerr := release(); rerr != nil {
 		fmt.Fprintf(a.errOut(), "lorvik: warning: release %s: %v\n", name, rerr)

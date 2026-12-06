@@ -1,5 +1,5 @@
 import { resolveActors, setActorLoader } from './actors'
-import { auth, clearSession, replaceToken } from './auth'
+import { auth, syncSession, tokenRefused, tokenRotated } from './auth'
 import { noteUnread, unread } from './inbox'
 import type {
   Actors,
@@ -120,6 +120,7 @@ interface Options {
   body?: unknown
   query?: Query
   token?: string
+  headers?: Record<string, string>
   /** Told the replacement when the server rotated an explicit token on this call. */
   rotated?: (token: string) => void
 }
@@ -154,19 +155,31 @@ export function authHeaders(token: string): Record<string, string> {
 
 /**
  * Reads the headers every response may carry: a rotated token replaces the
- * stored one at once, and the unread count feeds the header badge.
+ * stored one at once (only while that still holds `sent`), and the unread count feeds the header badge (of the
+ * session numbered `session`, if it is still this tab's). `sent` is the
+ * session token the request carried, or null when it carried an explicit one (a
+ * sign-in), which belongs to no session yet: an answer to a session that has since
+ * ended or changed must not touch the current one.
  */
-export function readResponseHeaders(res: Response, explicitToken: boolean): void {
-  if (!explicitToken) {
-    const next = res.headers.get(HEADER_TOKEN)
-    if (next) replaceToken(next)
-  }
-  noteUnread(res.headers.get(HEADER_UNREAD))
+export function readResponseHeaders(res: Response, sent: string | null, session: number): void {
+  if (!sent) return
+  const next = res.headers.get(HEADER_TOKEN)
+  if (next) tokenRotated(sent, next)
+  if (session === auth.session) noteUnread(res.headers.get(HEADER_UNREAD))
+}
+
+/** The error of a request that was not sent because the session changed in another tab. */
+export function sessionChanged(): ApiError {
+  return new ApiError(0, { title: 'Session changed', status: 0, detail: 'The session of this browser changed in another tab. This page is starting over.' })
 }
 
 async function request<T>(method: string, path: string, opts: Options = {}): Promise<T> {
+  // The session is checked and its token read in one synchronous step, so an old token is never sent first and a write
+  // never goes out as another account.
+  if (opts.token === undefined && !syncSession()) throw sessionChanged()
   const token = opts.token ?? auth.token
-  const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders(token) }
+  const session = auth.session
+  const headers: Record<string, string> = { Accept: 'application/json', ...authHeaders(token), ...opts.headers }
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
 
   let res: Response
@@ -179,14 +192,14 @@ async function request<T>(method: string, path: string, opts: Options = {}): Pro
   } catch {
     throw new ApiError(0, { title: 'Network error', status: 0, detail: 'Cannot reach the server.' })
   }
-  readResponseHeaders(res, opts.token !== undefined)
+  readResponseHeaders(res, opts.token !== undefined ? null : token, session)
   const next = res.headers.get(HEADER_TOKEN)
   if (next) opts.rotated?.(next)
-  if (res.status === 401 && opts.token === undefined && token !== '' && token === auth.token) clearSession()
+  if (res.status === 401 && opts.token === undefined && token !== '') tokenRefused(token)
   if (!res.ok) throw new ApiError(res.status, await toProblem(res))
   if (res.status === 204) return undefined as T
   const data = (await res.json()) as T
-  if (path !== '/actors' && auth.token) resolveActors(data)
+  if (path !== '/actors' && auth.token && session === auth.session) resolveActors(data)
   return data
 }
 
@@ -255,7 +268,9 @@ export const api = {
     request<Page<CardBrief>>('GET', `/projects/${enc(slug)}/unfolded`, { query: { limit, cursor } }),
   card: (slug: string, n: number) => request<Card>('GET', cardPath(slug, n)),
   cardPage: (slug: string, n: number) => request<HTMLPage>('GET', `${cardPath(slug, n)}/page`),
-  createCard: (slug: string, body: CreateCard) => request<Card>('POST', `/projects/${enc(slug)}/cards`, { body }),
+  /** `key` makes a send that is repeated (after a lost answer) create the card once. */
+  createCard: (slug: string, body: CreateCard, key?: string) =>
+    request<Card>('POST', `/projects/${enc(slug)}/cards`, { body, headers: key ? { 'Idempotency-Key': key } : undefined }),
   updateCard: (slug: string, n: number, body: UpdateCard) => request<Card>('PATCH', cardPath(slug, n), { body }),
   transition: (slug: string, n: number, body: TransitionCard) =>
     request<Card>('POST', `${cardPath(slug, n)}/transition`, { body }),
@@ -297,8 +312,9 @@ export const api = {
   events: (q: EventsQuery) => request<Page<LorvikEvent>>('GET', '/events', { query: { ...q } }),
   liveClaims: (cursor?: string) => request<Page<LiveClaim>>('GET', '/claims', { query: { limit: MAX_PAGE, cursor } }),
   locks: (cursor?: string) => request<Page<Lock>>('GET', '/locks', { query: { limit: MAX_PAGE, cursor } }),
-  releaseLock: (name: string, force: boolean) =>
-    request<void>('DELETE', `/locks/${enc(name)}`, { query: { force: force ? true : undefined } }),
+  /** `id` is the lease the caller means: a lock that has changed hands since is not released. */
+  releaseLock: (name: string, force: boolean, id?: string) =>
+    request<void>('DELETE', `/locks/${enc(name)}`, { query: { force: force ? true : undefined, lock: id } }),
   inbox: (cursor: string, limit = 50) => request<Inbox>('GET', '/inbox', { query: { cursor, limit } }),
 
   /** all=true also lists pending rows (requests and invites), for admins. */

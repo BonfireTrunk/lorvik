@@ -126,5 +126,10 @@ func (a *app) showPage(what string, get func() (apitypes.HTMLPage, error), check
 	if a.asJSON {
 		return cmdutil.WriteJSON(a.out(), page)
 	}
-	return a.payload(page.HTML)
+	html := page.HTML
+	if a.f.IOStreams.IsStdoutTTY() {
+		// To a terminal the source is text to read: what a terminal would act on is dropped. Into a pipe or a file it is written byte for byte.
+		html = cmdutil.Clean(html)
+	}
+	return a.payload(html)
 }

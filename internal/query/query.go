@@ -5,6 +5,7 @@ package query
 
 import (
 	"cmp"
+	"strings"
 	"time"
 
 	"github.com/BonfireTrunk/lorvik/internal/domain"
@@ -149,9 +150,12 @@ type MemberCursor struct {
 // MemberFilter selects the members of an org or a project.
 type MemberFilter struct {
 	// All includes pending and removed members.
-	All    bool
-	Page   Page
-	Cursor *MemberCursor
+	All bool
+	// InvitationsSentAfter, when set, leaves out the invitations sent at or
+	// before it (an org's members only).
+	InvitationsSentAfter time.Time
+	Page                 Page
+	Cursor               *MemberCursor
 }
 
 // AgentCursor continues an agent list after a row.
@@ -380,3 +384,9 @@ type MapGroupLinkCursor struct {
 	From, To MapGroupRef
 	Kind     domain.CardLinkKind
 }
+
+// SearchText is the full-text query as every list and search uses it: blank
+// text is no query. The service normalises a request's text with it before it
+// picks the filter, the snapshot and the cursor, and the store applies it
+// again to what it is given.
+func SearchText(s string) string { return strings.TrimSpace(s) }

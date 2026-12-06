@@ -1052,11 +1052,18 @@ type AcquireLock struct {
 	// Card is a card number, which is per project, so Project names it.
 	Card    *int64 `json:"card,omitempty" doc:"number of the card the work is for; needs project"`
 	Project string `json:"project,omitempty" doc:"slug of the project the card is in"`
+	// Exclusive refuses to renew: a live lock of the same actor and session is
+	// a 409 like anyone else's. A wrapper that holds a lock around a command
+	// asks for it, so two wrappers of one chat do not share the lock.
+	Exclusive bool `json:"exclusive,omitempty" doc:"when true, a live lock of the same actor and session is a 409 instead of being renewed"`
 }
 
 // RenewLock is the body of POST /locks/{name}/renew.
 type RenewLock struct {
 	TTLSeconds int `json:"ttl_seconds,omitempty" doc:"new lease length from now, 60 to 3600; omitted means 600"`
+	// Lock is the id of the lease the caller holds; when set, a lock that was
+	// taken again since (a new id) is a 409 and is left as it is.
+	Lock string `json:"lock,omitempty" doc:"renew only if the lock still has this id; 409 when it lapsed and was taken again"`
 }
 
 // Agent is a registered non-human actor.

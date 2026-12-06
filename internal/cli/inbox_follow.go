@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BonfireTrunk/lorvik/internal/apitypes"
+	"github.com/BonfireTrunk/lorvik/internal/cli/cmdutil"
 	"github.com/BonfireTrunk/lorvik/internal/client"
 )
 
@@ -52,7 +53,7 @@ func (a *app) followInbox(ctx context.Context, c *client.Client, limit int, once
 	c.Listener = true
 	f := &follower{
 		c: c, now: a.f.Time, project: a.optSlug(), limit: limit, once: once, errOut: a.errOut(),
-		renew:   func() error { return a.renewAgent(c) },
+		renew:   func() error { return a.renewToken(ctx, c) },
 		minWait: followMinBackoff, maxWait: followMaxBackoff, stable: followStable,
 		print: func(ctx context.Context, wake []apitypes.Event) error {
 			return a.printWake(ctx, wake)
@@ -60,6 +61,32 @@ func (a *app) followInbox(ctx context.Context, c *client.Client, limit int, once
 		held: a.printHeld,
 	}
 	return f.run(ctx)
+}
+
+// followClient builds the command's client, retrying while the server cannot
+// be reached: a listener started during an outage, or whose agent must be
+// registered or renewed first, waits for the server like later reads do
+// instead of ending. It returns ctx's error when ctx ended, and any error a
+// retry would repeat.
+func (a *app) followClient(ctx context.Context) (*client.Client, error) {
+	delay := followMinBackoff
+	for {
+		c, err := a.client()
+		if err == nil {
+			return c, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !retryable(err) {
+			return nil, err
+		}
+		fmt.Fprintf(a.errOut(), "lorvik: inbox --follow: %s; retrying in %s\n", cmdutil.Clean(err.Error()), delay)
+		if err := a.sleep(ctx, delay); err != nil {
+			return nil, err
+		}
+		delay = min(delay*2, followMaxBackoff)
+	}
 }
 
 // printWake writes one line per event and returns only once they are all out,
@@ -87,54 +114,71 @@ func (a *app) printWake(ctx context.Context, wake []apitypes.Event) error {
 // when retrying cannot help (a rejected token, a bad request).
 func (f *follower) run(ctx context.Context) error {
 	cursor := f.c.Cursor
-	if cursor == "" {
-		head, err := f.c.EventHead(ctx)
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return nil
-			default:
-				return err
-			}
-		}
-		cursor = head
-	}
 	delay := f.minWait
+	for cursor == "" {
+		head, err := f.c.EventHead(ctx)
+		if err == nil {
+			cursor = head
+			break
+		}
+		if stop, err := f.pause(ctx, err, f.now(), &delay); stop {
+			return err
+		}
+	}
 	for {
 		began := f.now()
 		done, err := f.session(ctx, &cursor)
 		if done {
 			return nil
 		}
-		select {
-		case <-ctx.Done():
-			return nil
-		default:
-		}
 		if err == nil {
 			err = errStreamClosed
 		}
-		if permanent(err) {
+		if stop, err := f.pause(ctx, err, began, &delay); stop {
 			return err
 		}
-		if f.now().Sub(began) >= f.stable {
-			delay = f.minWait
-		}
-		fmt.Fprintf(f.errOut, "lorvik: inbox --follow: %v; retrying in %s\n", err, delay)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(delay):
-		}
-		delay = min(delay*2, f.maxWait)
 	}
 }
 
-// permanent reports a client error that a retry would repeat.
-func permanent(err error) bool {
+// pause handles a failure that may pass: it says so, waits out the delay and
+// doubles it. stop is true, with the error to return, when the follow is over:
+// interrupted (nil) or failed in a way a retry would repeat. began is when the
+// attempt started; one that lasted followStable restarts the delay.
+func (f *follower) pause(ctx context.Context, err error, began time.Time, delay *time.Duration) (stop bool, _ error) {
+	select {
+	case <-ctx.Done():
+		return true, nil
+	default:
+	}
+	if !retryable(err) {
+		return true, err
+	}
+	if f.now().Sub(began) >= f.stable {
+		*delay = f.minWait
+	}
+	fmt.Fprintf(f.errOut, "lorvik: inbox --follow: %s; retrying in %s\n", cmdutil.Clean(err.Error()), *delay)
+	select {
+	case <-ctx.Done():
+		return true, nil
+	case <-time.After(*delay):
+	}
+	*delay = min(*delay*2, f.maxWait)
+	return false, nil
+}
+
+// retryable is the one rule for a follower failure, in setup and in reads:
+// the server could not be reached or answered 408, 429 or 5xx, or the stream
+// closed. Anything else, a rejected request, a changed sign-in or a local
+// configuration error, ends the follow, since a retry would repeat it.
+func retryable(err error) bool {
+	if errors.Is(err, errStreamClosed) {
+		return true
+	}
+	if _, ok := errors.AsType[*client.ConnError](err); ok {
+		return true
+	}
 	ae, ok := errors.AsType[*client.APIError](err)
-	return ok && ae.Status >= 400 && ae.Status < 500 &&
-		ae.Status != http.StatusRequestTimeout && ae.Status != http.StatusTooManyRequests
+	return ok && (ae.Status >= 500 || ae.Status == http.StatusRequestTimeout || ae.Status == http.StatusTooManyRequests)
 }
 
 // alreadyRead reports whether a streamed event lies at or before the cursor the

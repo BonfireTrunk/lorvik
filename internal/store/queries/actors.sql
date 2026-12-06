@@ -60,6 +60,11 @@ ON CONFLICT (org_id, actor_kind, actor_id) DO UPDATE
         updated_at = EXCLUDED.updated_at
 RETURNING *;
 
+-- name: WithdrawInvitations :exec
+-- Invitations are pending rows with a granter; a withdrawn one is removed.
+UPDATE memberships SET status = -10, updated_at = @now
+WHERE org_id = @org_id AND status = 0 AND granted_by_user_id = @granted_by_user_id AND role > @max;
+
 -- name: GetMembership :one
 SELECT * FROM memberships
 WHERE org_id = @org_id AND actor_kind = @actor_kind AND actor_id = @actor_id;

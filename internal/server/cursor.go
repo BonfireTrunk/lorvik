@@ -190,14 +190,24 @@ func orderOf(q, sort string) string {
 	return sort
 }
 
+// rankedList runs read over one snapshot when the list is ranked, so the rank
+// that rankedPage reads for the last row is the one the page was ordered by,
+// even when that row is edited meanwhile.
+func (s *Service) rankedList(ctx context.Context, ranked bool, read func(st Store) error) error {
+	if !ranked {
+		return read(s.store)
+	}
+	return s.store.WithSnapshot(ctx, read)
+}
+
 // rankedPage builds the page of a full-text list, which only goes forward.
 // edge is the key of the page's last row, nil when the page is empty. With
 // nothing beyond the page there is nothing to continue, so the rank is not read.
-func (s *Service) rankedPage(ctx context.Context, list string, subject domain.SubjectType, q string, edge *cursor, remaining int) (apitypes.Page, error) {
+func (s *Service) rankedPage(ctx context.Context, st Store, list string, subject domain.SubjectType, q string, edge *cursor, remaining int) (apitypes.Page, error) {
 	if edge == nil || remaining == 0 {
 		return apitypes.Page{Remaining: remaining}, nil
 	}
-	rank, err := s.store.SearchRank(ctx, subject, domain.ID(edge.ID), q)
+	rank, err := st.SearchRank(ctx, subject, domain.ID(edge.ID), q)
 	if err != nil {
 		return apitypes.Page{}, fmt.Errorf("search rank: %w", err)
 	}

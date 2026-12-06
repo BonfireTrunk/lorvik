@@ -2,10 +2,11 @@
 import { computed, ref, watch } from 'vue'
 import { useAction } from '../../composables/useAction'
 import { MAX_PAGE, allPages, api } from '../../lib/api'
+import { newestOnly } from '../../lib/newest'
 import { projects } from '../../lib/projects'
 import { sendOnModEnter } from '../../lib/sendKey'
 import ErrorBanner from '../ErrorBanner.vue'
-import type { Card, CardBrief, CardKind, Priority } from '../../lib/types'
+import type { Card, CardBrief, CardKind, CreateCard, Priority } from '../../lib/types'
 import MarkdownHint from '../MarkdownHint.vue'
 
 // pickProject adds a project select (the global project included) for pages
@@ -28,30 +29,49 @@ const activeProjects = computed(() => projects.list.filter((p) => p.status === '
 const canPickParent = computed(() => kind.value !== 'story')
 
 // Only open stories can take a child; a closed story refuses new children.
+const storyReads = newestOnly()
+
 async function loadStories(): Promise<void> {
   const slug = targetSlug.value
+  const live = storyReads.begin()
   parent.value = ''
+  stories.value = []
   try {
     const items = await allPages((cursor) => api.cards(slug, { kind: 'story', open: true, limit: MAX_PAGE, cursor }))
-    if (slug === targetSlug.value) stories.value = items
+    if (live()) stories.value = items
   } catch {
     // a viewer who cannot read the project has no stories to offer
-    stories.value = []
+    if (live()) stories.value = []
   }
 }
 
 watch(targetSlug, () => void loadStories(), { immediate: true })
 
+// One key per logical submission: Add pressed again after a lost answer sends the same card with the same key, so the
+// server makes it once. A changed draft is a new submission.
+let attempt = { draft: '', key: '' }
+
+function keyFor(draft: string): string {
+  if (attempt.draft !== draft) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16))
+    attempt = { draft, key: Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('') }
+  }
+  return attempt.key
+}
+
 async function submit(): Promise<void> {
   await run(async () => {
-    const card = await api.createCard(targetSlug.value, {
+    const slug = targetSlug.value
+    const draft: CreateCard = {
       kind: kind.value,
       title: title.value.trim(),
       body: body.value.trim() || undefined,
       parent: canPickParent.value && parent.value ? Number(parent.value) : undefined,
       priority: priority.value,
       status: 'ready',
-    })
+    }
+    const card = await api.createCard(slug, draft, keyFor(JSON.stringify([slug, draft])))
+    attempt = { draft: '', key: '' }
     title.value = ''
     body.value = ''
     parent.value = ''
@@ -66,31 +86,31 @@ const onBodyKeydown = sendOnModEnter(() => canSubmit.value, () => void submit())
 
 <template>
   <form class="space-y-2" aria-label="Add card" @submit.prevent="submit">
-    <select v-if="pickProject" v-model="project" class="field" aria-label="Project">
+    <select v-if="pickProject" v-model="project" class="field" aria-label="Project" :disabled="busy">
       <option v-for="p in activeProjects" :key="p.slug" :value="p.slug">
         {{ p.name }}{{ p.scope === 'global' ? ' (global)' : '' }}
       </option>
     </select>
-    <input v-model="title" class="field" placeholder="Title" required maxlength="200" aria-label="Title" autofocus />
+    <input v-model="title" class="field" placeholder="Title" required maxlength="200" aria-label="Title" :readonly="busy" autofocus />
     <div class="flex gap-2">
-      <select v-model="kind" class="field" aria-label="Kind">
+      <select v-model="kind" class="field" aria-label="Kind" :disabled="busy">
         <option value="task">task</option>
         <option value="question">question</option>
         <option value="story">story</option>
         <option value="decision">decision</option>
       </select>
-      <select v-model="priority" class="field" aria-label="Priority">
+      <select v-model="priority" class="field" aria-label="Priority" :disabled="busy">
         <option>low</option>
         <option>normal</option>
         <option>high</option>
         <option>urgent</option>
       </select>
     </div>
-    <select v-if="canPickParent && stories.length" v-model="parent" class="field" aria-label="Parent story">
+    <select v-if="canPickParent && stories.length" v-model="parent" class="field" aria-label="Parent story" :disabled="busy">
       <option value="">No parent story</option>
       <option v-for="s in stories" :key="s.number" :value="String(s.number)">S#{{ s.number }} {{ s.title }}</option>
     </select>
-    <textarea v-model="body" class="field" rows="12" placeholder="Body (optional)" aria-label="Body" aria-describedby="add-card-body-hint" @keydown="onBodyKeydown"></textarea>
+    <textarea v-model="body" class="field" rows="12" placeholder="Body (optional)" aria-label="Body" aria-describedby="add-card-body-hint" :readonly="busy" @keydown="onBodyKeydown"></textarea>
     <MarkdownHint id="add-card-body-hint">Ctrl+Enter adds.</MarkdownHint>
     <ErrorBanner :error="error" />
     <div class="flex gap-2">

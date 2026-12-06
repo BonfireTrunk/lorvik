@@ -19,9 +19,9 @@ import (
 // token belongs to no org: it is spent here on creating or choosing an org,
 // and only the org's own token is saved. The sign-in secret is never written
 // or printed.
-func (a *app) finishLogin(ctx context.Context, c *client.Client, res apitypes.TokenCreated, tokenName, createOrg string) (apitypes.TokenCreated, Settings, error) {
+func (a *app) finishLogin(ctx context.Context, c *client.Client, target Settings, res apitypes.TokenCreated, tokenName, createOrg string) (apitypes.TokenCreated, Settings, error) {
 	if res.Token.Scope != apitypes.ScopeSignIn {
-		return a.saveLogin(res)
+		return a.saveLogin(ctx, c, target, res)
 	}
 	c.SetToken(res.Secret)
 	var id string
@@ -38,7 +38,7 @@ func (a *app) finishLogin(ctx context.Context, c *client.Client, res apitypes.To
 	if err != nil {
 		return apitypes.TokenCreated{}, Settings{}, err
 	}
-	return a.saveLogin(res)
+	return a.saveLogin(ctx, c, target, res)
 }
 
 func (a *app) createOrg(ctx context.Context, c *client.Client, name string) (string, error) {

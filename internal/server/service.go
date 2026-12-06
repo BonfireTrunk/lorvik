@@ -56,7 +56,9 @@ func (s *Service) principal(ctx context.Context) (Principal, error) {
 
 // lookup returns a converter over st that renders claims from p's point of view.
 func (s *Service) lookup(st Store, p Principal) *lookup {
-	return newLookup(st, p, s.now())
+	l := newLookup(st, p, s.now())
+	l.readable = s.sightOf(st, p).sees
+	return l
 }
 
 // userPrincipal is principal restricted to human callers.

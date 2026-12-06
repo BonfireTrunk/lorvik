@@ -46,7 +46,55 @@ export LORVIK_API_URL=http://localhost:8080 LORVIK_TOKEN=lvk_u_...
 
 ## Self-host
 
-`deploy/compose/compose.yaml` runs `lorvikd` with Postgres. Set `LORVIK_POSTGRES_PASSWORD` and `LORVIK_VERSION` (a released version) in a `.env` file beside it and run `docker compose up -d`. The dashboard is served at `/` and the API at `/api/v1/`.
+`deploy/compose/compose.yaml` runs `lorvikd` (image `ghcr.io/bonfiretrunk/lorvikd`) with Postgres. The server does not create its tables or its first user by itself, so a fresh install takes four steps, in this order. Run them in `deploy/compose`.
+
+1. Write `.env`. Replace `X.Y.Z` with a released version. The database password is generated:
+
+   ```bash
+   (umask 077 && set -C && printf 'LORVIK_VERSION=X.Y.Z\nLORVIK_AUTH_PASSWORD=true\nLORVIK_POSTGRES_PASSWORD=%s\n' "$(openssl rand -hex 24)" > .env)
+   ```
+
+   If `.env` already exists this stops with "file exists" and changes nothing: edit that file yourself, or move it away first.
+
+2. Create the tables:
+
+   ```bash
+   docker compose run --rm lorvikd migrate up
+   ```
+
+3. Create the first org and its owner, with a password you choose (at least 8 characters). An empty password stops the step with an error. The command also prints an API token; the password is enough to sign in, so the token can be ignored:
+
+   ```bash
+   (
+     printf 'Password: '; IFS= read -rs pw || exit 1; echo
+     [ -n "$pw" ] || { echo 'empty password' >&2; exit 1; }
+     LORVIK_BOOTSTRAP_PASSWORD=$pw docker compose run --rm -e LORVIK_BOOTSTRAP_PASSWORD lorvikd admin bootstrap --org-name "My Org" --user me
+   )
+   ```
+
+4. Start the server:
+
+   ```bash
+   docker compose up -d
+   ```
+
+Open `http://localhost:8080`, pick Password and sign in as `me`. The dashboard is served at `/` and the API at `/api/v1/`. The API token form on the same page always works with a token from step 3 or `lorvik token create`, whatever sign-in method is on.
+
+### GitHub sign-in
+
+Register an OAuth app on GitHub (Settings, Developer settings) with the callback URL `<public url>/auth/github/callback` and Device Flow enabled (the CLI uses it). `<public url>` is the address people open, for example `https://lorvik.example.com`. The client id and secret turn GitHub sign-in on: set `LORVIK_GITHUB_CLIENT_ID` and `LORVIK_GITHUB_CLIENT_SECRET` in `.env`. Also set `LORVIK_PUBLIC_URL` whenever people open the server at an address other than `localhost`; otherwise the callback address is taken from each request.
+
+**Start with GitHub.** In step 1 leave out `LORVIK_AUTH_PASSWORD=true` and add the GitHub settings. In step 3 bootstrap without a password and keep the token it prints: `docker compose run --rm lorvikd admin bootstrap --org-name "My Org" --user me`. After step 4 open the public URL, not `localhost` (the sign-in cookie belongs to the address you start from). Paste the token into the API token form, open the Access page and choose "Link GitHub". Then sign out and sign in with GitHub once to check it.
+
+**Add GitHub to a running server that uses a password.**
+
+1. Add the GitHub settings to `.env` and keep `LORVIK_AUTH_PASSWORD=true`.
+2. Run `docker compose up -d`. It recreates `lorvikd` with the changed `.env` and leaves the database alone.
+3. Open the public URL, sign in with the password, open the Access page and choose "Link GitHub".
+4. Sign out and sign in with GitHub once. Until this works, keep password sign-in on.
+5. Optional: remove the `LORVIK_AUTH_PASSWORD=true` line and run `docker compose up -d` again.
+
+Either way, invite others by GitHub username on the Access page.
 
 ## Documentation
 

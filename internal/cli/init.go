@@ -120,6 +120,9 @@ func (a *app) initPlain(ctx context.Context, o initOpts, s Settings, cwd string)
 	if err := a.notSignedIn(s); err != nil {
 		return err
 	}
+	if err := checkBindingTarget(cwd); err != nil {
+		return err
+	}
 	slug, derived := s.Project, false
 	if slug == "" {
 		slug, derived = slugify(filepath.Base(cwd)), true
@@ -190,7 +193,8 @@ func (a *app) missingProject(ctx context.Context, c *client.Client, slug string,
 }
 
 // writeBinding writes dir/.lorvik.toml with the project and the api_url from
-// --api-url, else the one already in that file.
+// --api-url, else the one already in that file. Callers ask checkBindingTarget
+// first, for the refusal of a symlink; the write itself never goes through one.
 func (a *app) writeBinding(dir, slug string) (string, error) {
 	path := filepath.Join(dir, bindingFile)
 	apiURL := a.apiURL
@@ -202,10 +206,23 @@ func (a *app) writeBinding(dir, slug string) (string, error) {
 		apiURL = old["api_url"]
 	}
 	body := renderTOML([2]string{"project", slug}, [2]string{"api_url", apiURL})
-	if err := os.WriteFile(path, []byte(body), 0o644); err != nil { //nolint:gosec // repo file, meant to be committed
-		return "", fmt.Errorf("write %s: %w", bindingFile, err)
+	// A sibling file renamed into place, so a link that appeared since
+	// checkBindingTarget is replaced and its target left alone.
+	if err := writeFileAtomicMode(path, []byte(body), 0o666, true); err != nil {
+		return "", err
 	}
 	return path, nil
+}
+
+// checkBindingTarget fails when dir's binding file is a symbolic link. init
+// asks it before it creates anything on the server, so a refused write leaves
+// no project behind.
+func checkBindingTarget(dir string) error {
+	path := filepath.Join(dir, bindingFile)
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symbolic link; init will not write through it. Edit the file it points to, or replace the link with a regular file and run init again", path)
+	}
+	return nil
 }
 
 // gitRoot walks up from dir to the top of its git working tree (isGitRoot).
@@ -313,6 +330,9 @@ func (a *app) initInteractive(ctx context.Context, o initOpts, s Settings, cwd s
 	if err != nil {
 		return err
 	}
+	if err := checkBindingTarget(target); err != nil {
+		return err
+	}
 
 	canCreate := me.Role == "admin" || me.Role == "owner"
 	explicit := first(a.project, a.getenv("LORVIK_PROJECT"))
@@ -340,7 +360,8 @@ func (a *app) initInteractive(ctx context.Context, o initOpts, s Settings, cwd s
 // first, with %s for the server URL.
 func (a *app) inlineLogin(ctx context.Context, p cmdutil.Prompter, s Settings, reason string) (Settings, error) {
 	fmt.Fprintf(a.errOut(), "  "+reason+"\n", s.APIURL)
-	if err := a.trustBoundServer(ctx); err != nil {
+	target, err := a.trustBoundServer(ctx)
+	if err != nil {
 		return s, err
 	}
 	login, err := p.Input(ctx, cmdutil.Question{Title: "Login"}, "", func(v string) error {
@@ -358,7 +379,7 @@ func (a *app) inlineLogin(ctx context.Context, p cmdutil.Prompter, s Settings, r
 			return s, err
 		}
 	}
-	res, s, err := a.passwordLogin(ctx, apitypes.Login{Login: strings.TrimSpace(login), Password: pw}, "")
+	res, s, err := a.passwordLogin(ctx, target, apitypes.Login{Login: strings.TrimSpace(login), Password: pw}, "")
 	if err != nil {
 		return s, err
 	}

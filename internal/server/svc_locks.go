@@ -43,14 +43,26 @@ func lockHeld(l domain.Lock, now time.Time) error {
 		domain.ErrLockHeld, l.Name, l.Holder.Kind, l.Holder.ID, l.Session, l.Purpose, left), "wait, or pick other work")
 }
 
+// lockInsertFailed is the error of an insert: another transaction made the row first (ErrLockHeld) means this one
+// read it before, so it runs again and reads what the winner left.
+func lockInsertFailed(name, what string, err error) error {
+	if errors.Is(err, domain.ErrLockHeld) {
+		return fmt.Errorf("%w: lock %q was taken by another request meanwhile", domain.ErrRowsMoved, name)
+	}
+	return fmt.Errorf("%s lock %q: %w", what, name, err)
+}
+
 func lockExpiredEvent(l domain.Lock) map[string]any {
 	return map[string]any{"name": l.Name, "holder": toActor(l.Holder), "purpose": l.Purpose}
 }
 
 // AcquireLock takes the named lock for the caller. Any caller with the member
-// role in the org or in some project may take one. A lapsed lock is taken over
-// in place; the caller's own live lock in the same session is renewed with the
-// new purpose and writes no event; anyone else's live lock is a 409.
+// role in the org or in some project may take one. A lapsed lock is replaced by
+// a new lease with its own id; the caller's own live lock in the same session
+// is renewed (same id) with the new purpose and writes no event, unless the
+// call is exclusive; anyone else's live lock is a 409. An insert that loses to
+// another transaction asks for the whole transaction to run again, so the
+// holder rule above decides on what that transaction left.
 func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.AcquireLock) (apitypes.Lock, error) {
 	p, err := s.principal(ctx)
 	if err != nil {
@@ -93,25 +105,22 @@ func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.Acqu
 		switch {
 		case errors.Is(err, domain.ErrNotFound):
 			if err := tx.InsertLock(ctx, next); err != nil {
-				if errors.Is(err, domain.ErrLockHeld) {
-					// Another transaction inserted the name first.
-					if cur, gerr := tx.GetLock(ctx, p.OrgID, name); gerr == nil {
-						return lockHeld(cur, now)
-					}
-				}
-				return fmt.Errorf("insert lock %q: %w", name, err)
+				return lockInsertFailed(name, "insert", err)
 			}
 		case err != nil:
 			return fmt.Errorf("load lock %q: %w", name, err)
 		case cur.Expired(now):
-			if err := s.emit(ctx, tx, cur.Holder, p.OrgID, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur)); err != nil {
+			if err := s.emitSession(ctx, tx, cur.Holder, domain.UnpromptedSession, p.OrgID, nil, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur)); err != nil {
 				return err
 			}
-			next.ID = cur.ID
-			if err := tx.UpdateLockHolder(ctx, next); err != nil {
+			// A takeover is a new lease with its own id, so a release aimed at the lapsed one cannot reach it.
+			if err := tx.DeleteLock(ctx, cur.ID); err != nil {
 				return fmt.Errorf("take over lock %q: %w", name, err)
 			}
-		case cur.HeldBy(p.Actor, p.Session):
+			if err := tx.InsertLock(ctx, next); err != nil {
+				return lockInsertFailed(name, "take over", err)
+			}
+		case cur.HeldBy(p.Actor, p.Session) && !in.Exclusive:
 			next.ID, next.AcquiredAt = cur.ID, cur.AcquiredAt
 			if err := tx.UpdateLockHolder(ctx, next); err != nil {
 				return fmt.Errorf("renew lock %q: %w", name, err)
@@ -123,9 +132,6 @@ func (s *Service) AcquireLock(ctx context.Context, name string, in apitypes.Acqu
 		}
 		out = next
 		pl := map[string]any{"name": name, "purpose": in.Purpose, "ttl": int(ttl / time.Second)}
-		if in.Card != nil {
-			pl["card"] = *in.Card
-		}
 		return s.emitP(ctx, tx, p, nil, domain.EventLockAcquired, lockSubject(next), pl)
 	})
 	if err != nil {
@@ -156,6 +162,9 @@ func (s *Service) RenewLock(ctx context.Context, name string, in apitypes.RenewL
 		if err != nil {
 			return err
 		}
+		if err := sameLease(cur, in.Lock); err != nil {
+			return err
+		}
 		if !cur.HeldBy(p.Actor, p.Session) {
 			return withHint(fmt.Errorf("%w: lock %q is held by %s %s (session %q)", domain.ErrForbidden, name, cur.Holder.Kind, cur.Holder.ID, cur.Session),
 				"only the session that took the lock can renew it")
@@ -174,8 +183,9 @@ func (s *Service) RenewLock(ctx context.Context, name string, in apitypes.RenewL
 }
 
 // ReleaseLock deletes a live lock. The holder may release it from any
-// session; a user who may triage may release anyone's with force.
-func (s *Service) ReleaseLock(ctx context.Context, name string, force bool) error {
+// session; a user who may triage may release anyone's with force. A
+// non-empty lockID is a precondition: the lock named must still be that lease.
+func (s *Service) ReleaseLock(ctx context.Context, name string, force bool, lockID string) error {
 	p, err := s.principal(ctx)
 	if err != nil {
 		return err
@@ -190,6 +200,9 @@ func (s *Service) ReleaseLock(ctx context.Context, name string, force bool) erro
 	return s.store.WithTx(ctx, func(tx Store) error {
 		cur, err := s.liveLock(ctx, tx, p, name)
 		if err != nil {
+			return err
+		}
+		if err := sameLease(cur, lockID); err != nil {
 			return err
 		}
 		forced := false
@@ -212,6 +225,16 @@ func (s *Service) ReleaseLock(ctx context.Context, name string, force bool) erro
 		}
 		return s.emitP(ctx, tx, p, nil, domain.EventLockReleased, lockSubject(cur), pl)
 	})
+}
+
+// sameLease checks a lease id the caller named: a lock taken again since has
+// another id, and is not the caller's to renew or release.
+func sameLease(cur domain.Lock, lockID string) error {
+	if lockID == "" || cur.ID.String() == lockID {
+		return nil
+	}
+	return withHint(fmt.Errorf("%w: lock %q is not the lease you mean; it changed hands", domain.ErrLockHeld, cur.Name),
+		"look at the locks again")
 }
 
 // liveLock loads the org's lock of that name; a lapsed one counts as gone,
@@ -317,6 +340,13 @@ func (l *lookup) lock(ctx context.Context, k domain.Lock) (apitypes.Lock, error)
 	if err != nil {
 		return apitypes.Lock{}, fmt.Errorf("load card of lock %q: %w", k.Name, err)
 	}
+	if l.readable != nil {
+		// The lock is org-wide, the card it names is not: a reader of other
+		// projects gets neither the project nor the number.
+		if ok, err := l.readable(ctx, c.ProjectID); err != nil || !ok {
+			return out, err
+		}
+	}
 	slug, err := l.projectSlug(ctx, c.ProjectID)
 	if err != nil {
 		return apitypes.Lock{}, err
@@ -351,6 +381,7 @@ func (s *Service) sweepLocks(ctx context.Context, now time.Time) (int, error) {
 func (s *Service) expireLock(ctx context.Context, l domain.Lock, now time.Time) (bool, error) {
 	done := false
 	err := s.store.WithTx(ctx, func(tx Store) error {
+		done = false
 		cur, err := tx.GetLock(ctx, l.OrgID, l.Name)
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil
@@ -365,7 +396,7 @@ func (s *Service) expireLock(ctx context.Context, l domain.Lock, now time.Time) 
 			return fmt.Errorf("delete lock %q: %w", cur.Name, err)
 		}
 		done = true
-		return s.emit(ctx, tx, cur.Holder, cur.OrgID, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur))
+		return s.emitSession(ctx, tx, cur.Holder, domain.UnpromptedSession, cur.OrgID, nil, domain.EventLockExpired, lockSubject(cur), lockExpiredEvent(cur))
 	})
 	return done, err
 }

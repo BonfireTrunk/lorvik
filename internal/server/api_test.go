@@ -512,14 +512,41 @@ func TestTokenRotatesNearExpiryAndOldOneDiesAfterGrace(t *testing.T) {
 		t.Errorf("old token in grace = %d, want 200 without a second rotation", rec.Code)
 	}
 	// After the grace period the old secret is dead; presenting it is recorded
-	// as a reuse. The successor, held by whoever picked up the header, lives on.
+	// as a reuse. The successor goes with it: whoever picked up the header
+	// holds the thief's token or the honest client's, and the owner cannot tell
+	// which. The honest client signs in again.
 	e.advance(domain.TokenRotationGrace + time.Minute)
 	if p := e.problem("lvk_u_expiring-secr", http.MethodGet, "/me", nil, http.StatusUnauthorized); p.Detail != "token rotated" {
 		t.Errorf("reuse detail = %q", p.Detail)
 	}
-	call[apitypes.Me](e, successor, http.MethodGet, "/me", nil, http.StatusOK)
+	e.problem(successor, http.MethodGet, "/me", nil, http.StatusUnauthorized)
 	if !slices.Contains(e.eventTypes(), "token.reuse_detected") {
 		t.Errorf("events = %v, want token.reuse_detected", e.eventTypes())
+	}
+	if got := e.eventsOf("token.reuse_detected"); len(got) != 1 || got[0]["successors_revoked"] != float64(1) {
+		t.Errorf("reuse events = %v, want one that counts the successor it revoked", got)
+	}
+}
+
+func TestReuseOfARotatedTokenRevokesTheWholeChainOfSuccessors(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	first := e.seedToken("lvk_u_first-secret-xx", e.user, domain.ScopeWrite, t0.Add(time.Hour))
+	second := e.seedToken("lvk_u_second-secret-x", e.user, domain.ScopeWrite, t0.Add(time.Hour))
+	last := e.seedToken("lvk_u_last-secret-xxx", e.user, domain.ScopeWrite, t0.Add(30*24*time.Hour))
+	other := e.seedToken("lvk_u_other-secret-xx", e.user, domain.ScopeWrite, t0.Add(30*24*time.Hour))
+	e.fs.mu.Lock()
+	e.fs.tokens[first.ID].Status, e.fs.tokens[first.ID].ReplacedBy = domain.RecordRotated, &second.ID
+	e.fs.tokens[second.ID].Status, e.fs.tokens[second.ID].ReplacedBy = domain.RecordRotated, &last.ID
+	e.fs.mu.Unlock()
+
+	e.advance(2 * time.Hour)
+	e.problem("lvk_u_first-secret-xx", http.MethodGet, "/me", nil, http.StatusUnauthorized)
+	e.problem("lvk_u_last-secret-xxx", http.MethodGet, "/me", nil, http.StatusUnauthorized)
+	call[apitypes.Me](e, "lvk_u_other-secret-xx", http.MethodGet, "/me", nil, http.StatusOK)
+	_ = other
+	if got := e.eventsOf("token.reuse_detected"); len(got) != 1 || got[0]["successors_revoked"] != float64(2) {
+		t.Errorf("reuse events = %v, want one that counts the two successors it revoked", got)
 	}
 }
 

@@ -34,11 +34,11 @@ const to = computed<RouteLocationRaw | undefined>(() => {
 </script>
 
 <template>
-  <li class="list-row text-sm">
+  <li class="list-row text-sm max-[40rem]:flex-wrap">
     <TimeAgo class="meta w-20 shrink-0" :at="event.created_at" />
     <span v-if="showProject" class="meta w-24 shrink-0 truncate font-mono">{{ event.project }}</span>
     <span class="w-28 shrink-0 truncate font-medium" :title="event.actor.kind"><ActorName :who="event.actor" /></span>
-    <span class="min-w-0 break-words">
+    <span class="min-w-0 break-words max-[40rem]:basis-full">
       <router-link v-if="to" class="lnk-quiet" :to="to">{{ sentence }}</router-link>
       <template v-else>{{ sentence }}</template>
     </span>

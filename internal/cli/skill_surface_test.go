@@ -221,6 +221,31 @@ func TestSkillStaysWithinBudget(t *testing.T) {
 	}
 }
 
+// A chat holding the decide right may accept and reject a proposed decision
+// (reference/delegate.md); only revoke stays a person's.
+func TestSkillKeepsOnlyRevokeForPeople(t *testing.T) {
+	t.Parallel()
+	text := readSkill(t, "SKILL.md")
+	if re := regexp.MustCompile("`accept`[^.]{0,40}human-only"); re.MatchString(text) {
+		t.Errorf("SKILL.md calls accept human-only: %q", re.FindString(text))
+	}
+	var row string
+	for line := range strings.SplitSeq(readSkill(t, "reference/commands.md"), "\n") {
+		if strings.HasPrefix(line, "| exit 5, user-only action") {
+			row = line
+		}
+	}
+	if !strings.Contains(row, "`decisions revoke`") || !strings.Contains(row, "`decisions accept/reject` without the decide right") {
+		t.Errorf("the exit 5 row of reference/commands.md must keep revoke user-only and tie accept and reject to the decide right: %q", row)
+	}
+	if !regexp.MustCompile("`accept` and `reject` need the decide right[^.]*reference/delegate\\.md").MatchString(text) {
+		t.Error("SKILL.md does not tie accept and reject to the decide right and reference/delegate.md")
+	}
+	if !strings.Contains(text, "`revoke` is human-only") {
+		t.Error("SKILL.md does not say that revoke is human-only")
+	}
+}
+
 func TestSkillAvoidsRetiredWords(t *testing.T) {
 	t.Parallel()
 	for _, name := range skillFiles {

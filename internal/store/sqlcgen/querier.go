@@ -59,6 +59,10 @@ type Querier interface {
 	// extended or taken back meanwhile is left alone.
 	EndAgentSessionGrant(ctx context.Context, arg EndAgentSessionGrantParams) (AgentSessionGrant, error)
 	EventXid(ctx context.Context, arg EventXidParams) (string, error)
+	// Moves the end of a claim the caller observed: the same holder, session and
+	// acquisition. A claim released or taken over since matches no row, and
+	// nothing is inserted.
+	ExtendClaim(ctx context.Context, arg ExtendClaimParams) (int64, error)
 	GetAgent(ctx context.Context, id int64) (Agent, error)
 	GetAgentJoinRule(ctx context.Context, arg GetAgentJoinRuleParams) (AgentJoinRule, error)
 	GetAgentSessionGrant(ctx context.Context, arg GetAgentSessionGrantParams) (AgentSessionGrant, error)
@@ -125,6 +129,7 @@ type Querier interface {
 	// Expired rows are included until the sweeper removes them; the lease is
 	// the caller's to judge against its own clock.
 	ListClaimsByActor(ctx context.Context, arg ListClaimsByActorParams) ([]Claim, error)
+	ListClaimsByProject(ctx context.Context, projectID int64) ([]Claim, error)
 	ListComments(ctx context.Context, arg ListCommentsParams) ([]Comment, error)
 	// Grants past their end whose row was not ended yet.
 	ListEndedAgentSessionGrants(ctx context.Context, arg ListEndedAgentSessionGrantsParams) ([]AgentSessionGrant, error)
@@ -178,9 +183,12 @@ type Querier interface {
 	// FOR UPDATE serializes the decisions that read an agent's status and write
 	// it back (approve, revoke, restore, remove) or act on it (minting a token).
 	LockAgent(ctx context.Context, id int64) (Agent, error)
-	// The lock is taken before the card is written, the order every claim path
-	// uses (claim row, then card row). Under the lock the expiry is checked
-	// again: a claim renewed, released or retaken meanwhile is not returned.
+	// Takes the row lock a write would, and reads the row as committed at that
+	// moment: a request that locked the card sees every change committed before it.
+	LockCard(ctx context.Context, id int64) (Card, error)
+	// The caller has locked the card first (see internal/server/lockorder.go).
+	// Under this lock the expiry is checked again: a claim renewed, released or
+	// retaken meanwhile is not returned.
 	LockExpiredClaim(ctx context.Context, arg LockExpiredClaimParams) (Claim, error)
 	// FOR UPDATE serializes the decisions that read a membership and write it
 	// back (sign-in, invite, grant, removal) inside a transaction.
@@ -189,6 +197,9 @@ type Querier interface {
 	// active, each membership row locked in id order, so two owners leaving at
 	// once see each other's leave and one of them is refused.
 	LockOrgOwners(ctx context.Context, arg LockOrgOwnersParams) ([]Membership, error)
+	// Taken before a project is read for an edit, so two edits apply one after
+	// the other, each to what the first wrote.
+	LockProject(ctx context.Context, id int64) (Project, error)
 	// FOR UPDATE serializes rotation, revocation and reuse handling of one token,
 	// so none of them writes over another's decision from a stale read.
 	LockToken(ctx context.Context, id int64) (Token, error)
@@ -253,6 +264,8 @@ type Querier interface {
 	UpdateProject(ctx context.Context, arg UpdateProjectParams) (Project, error)
 	UpdateToken(ctx context.Context, arg UpdateTokenParams) error
 	UpdateUser(ctx context.Context, arg UpdateUserParams) (User, error)
+	// Invitations are pending rows with a granter; a withdrawn one is removed.
+	WithdrawInvitations(ctx context.Context, arg WithdrawInvitationsParams) error
 }
 
 var _ Querier = (*Queries)(nil)
